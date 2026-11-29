@@ -702,15 +702,17 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             if (x1 - x0) * mpp >= 0.6 and (y1 - y0) * mpp >= 0.6:
                 dr.rectangle([x0 * S, y0 * S, x1 * S, y1 * S], fill=0)
     m = np.array(im) > 0
+    del im, dr
     m = ndi.binary_opening(m, iterations=1)
+    # Memory: work per object slice (no full-sheet int64 temporaries) - a 1 GB host must fit.
     lab, k = ndi.label(m)
     if not k:
         return SheetMeasure(ok=False, scale=n, notes=["no concrete fill found on this sheet"])
-    sizes = ndi.sum(m, lab, range(1, k + 1)) * px_m2
+    objs = ndi.find_objects(lab)
+    sizes = np.array([np.count_nonzero(lab[sl] == i + 1) for i, sl in enumerate(objs)], float) * px_m2
     main = int(np.argmax(sizes))
     if sizes[main] < 20:
         return SheetMeasure(ok=False, scale=n, notes=["concrete area too small - not a slab plan"])
-    objs = ndi.find_objects(lab)
     mb = objs[main]
     pad_y, pad_x = int((mb[0].stop - mb[0].start) * 0.1), int((mb[1].stop - mb[1].start) * 0.1)
     keep = []
@@ -720,11 +722,18 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
         if (sl[0].start < mb[0].stop + pad_y and sl[0].stop > mb[0].start - pad_y and
                 sl[1].start < mb[1].stop + pad_x and sl[1].stop > mb[1].start - pad_x):
             keep.append(i + 1)
-    m = np.isin(lab, keep)
+    m = np.zeros(lab.shape, bool)
+    for i in keep:
+        sl = objs[i - 1]
+        m[sl] |= lab[sl] == i
+    del lab
     filled = ndi.binary_fill_holes(m)
     holes = filled & ~m
+    del filled
     hl, hk = ndi.label(holes)
-    hs = ndi.sum(holes, hl, range(1, hk + 1)) * px_m2 if hk else np.array([])
+    hs = (np.array([np.count_nonzero(hl[sl] == j + 1) for j, sl in enumerate(ndi.find_objects(hl))], float) * px_m2
+          if hk else np.array([]))
+    del hl, holes
     openings = float(sum(a for a in hs if a >= 0.5))
 
     # 2. zones: cut the concrete along dark linework
@@ -769,9 +778,13 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
     seed = np.where(big[cl], cl, 0)
     if seed.max() == 0:
         seed = cl
-    _, (iy, ix) = ndi.distance_transform_edt(seed == 0, return_indices=True)
+    iy, ix = ndi.distance_transform_edt(seed == 0, return_distances=False, return_indices=True)
     full = np.zeros(m.shape, dtype=np.int32)
-    full[y0:y1, x0:x1] = np.where(mc, seed[iy, ix], 0)
+    sub = full[y0:y1, x0:x1]
+    for r0 in range(0, sub.shape[0], 512):          # row blocks keep the index temporaries small
+        r1 = min(sub.shape[0], r0 + 512)
+        sub[r0:r1] = np.where(mc[r0:r1], seed[iy[r0:r1], ix[r0:r1]], 0)
+    del iy, ix, cl, cells
     hatch_px = np.array(hatch) > 0
 
     uno = uno_notes(pg)

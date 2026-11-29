@@ -88,6 +88,18 @@ def choose_extractor(sheet: SheetSource, rules: list[dict] | None = None):
 _READ_LOCK = threading.Lock()
 
 
+def _release_memory() -> None:
+    """Hand freed memory back to the system between sheets, so a small cloud host
+    (1 GB) keeps headroom over a long drawing set."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001 - not Linux/glibc: nothing to do
+        pass
+
+
 def process_drawing(drawing_id: int) -> None:
     """Read one drawing. Drawings are read one at a time so each gets the whole machine
     and the progress bar for the next file simply says it is waiting."""
@@ -181,6 +193,7 @@ def _process_drawing(drawing_id: int) -> None:
             total_w = sum(weights) or 1.0
             for n_src, src in enumerate(sources):
                 _check_cancel(drawing.id)
+                _release_memory()
                 if drawing.scale_m_per_px:
                     src.scale_m_per_px = drawing.scale_m_per_px
                 title = (src.meta.get("title") or "")[:80]
