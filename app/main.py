@@ -73,6 +73,12 @@ async def login(request: Request):
     return HTMLResponse(LOGIN_PAGE.replace("__ERR__", '<div class="err">Wrong password - try again.</div>'), status_code=401)
 
 
+@app.get("/healthz")
+async def healthz():
+    """For the hosting platform's health check (no data, no sign-in)."""
+    return {"ok": True}
+
+
 @app.get("/logout")
 async def logout():
     resp = RedirectResponse("/", status_code=303)
@@ -84,7 +90,7 @@ async def logout():
 async def password_gate(request: Request, call_next):
     """Optional shared password (set TAKEOFF_PASSWORD). People get a sign-in page; the
     session lasts 14 days. Protects the app when it is shared through a public tunnel link."""
-    if PASSWORD and request.url.path != "/login" and not _authed(request):
+    if PASSWORD and request.url.path not in ("/login", "/healthz") and not _authed(request):
         if request.url.path.startswith("/api/"):
             return Response('{"detail": "Sign in first"}', status_code=401, media_type="application/json")
         return HTMLResponse(LOGIN_PAGE.replace("__ERR__", ""), status_code=401)

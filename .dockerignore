@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.venv
+data
+_backup_*
+_cloud_package
+test_files
+cloudflared*
+cloudflare-link.txt
+**/__pycache__
+*.pyc
+.pytest_cache
+.git

@@ -5,5 +5,7 @@ __pycache__/
 data/
 *.pyc
 _backup_*/
+_cloud_package/
+test_files/
+cloudflared*
 cloudflare-link.txt
-cloudflared.log
