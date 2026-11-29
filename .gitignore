@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+data/
+*.pyc
+_backup_*/
+cloudflare-link.txt
+cloudflared.log

@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CES_Demo</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <a href="#" class="brand" onclick="goHome();return false;">CES_Demo</a>
+    <span id="crumb"></span>
+    <a href="#" class="navlink" id="nav-glossary" onclick="openGlossary();return false;">Glossary</a>
+    <label class="reviewer">Your name <input id="reviewer" placeholder="e.g. Akash" /></label>
+  </header>
+  <div id="toast" class="toast" hidden></div>
+
+  <!-- ============================== HOME -->
+  <main id="home" class="page">
+    <section class="hero">
+      <h1>Drawings in, Quantities-PT workbook out</h1>
+      <p>Four steps: create the tender, upload its drawings, check each level, download the finished workbook.</p>
+      <ol class="how">
+        <li><b>Tender</b><span>Name and tender number</span></li>
+        <li><b>Upload</b><span>Marked-up PDFs, DWG/DXF or scans</span></li>
+        <li><b>Check levels</b><span>Answer the few questions the tool raises</span></li>
+        <li><b>Workbook</b><span>See it calculated, download the .xlsx</span></li>
+      </ol>
+    </section>
+    <div class="two">
+      <section class="card">
+        <h2>Start a new tender</h2>
+        <form id="new-project" class="form">
+          <label>Tender / project name <input name="name" placeholder="e.g. Church Lane" required /></label>
+          <label>Tender number <input name="tender_ref" placeholder="e.g. Q251209" /></label>
+          <label>Client <input name="client" placeholder="optional" /></label>
+          <label>Consultant (engineer) <input name="consultant" placeholder="optional, e.g. TTW" /></label>
+          <button class="primary">Create tender &rarr;</button>
+        </form>
+      </section>
+      <section class="card">
+        <h2>Open a tender</h2>
+        <div id="project-list" class="list"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ============================== PROJECT -->
+  <main id="glossary" class="page" hidden>
+    <section class="card">
+      <div class="gl-head">
+        <div><h2>Glossary</h2>
+          <p class="hint">A living record of how the figures are arrived at: what each term means, how the app uses it, where the rule came from, and who changed it. Edits are kept with their history.</p></div>
+        <button class="primary" onclick="glEdit()">+ Add term</button>
+      </div>
+      <div class="gl-tools">
+        <input id="gl-q" placeholder="Search terms, meanings, rules..." oninput="renderGlossary()" />
+        <div class="seg" id="gl-filter">
+          <button data-f="all" class="on">All</button><button data-f="pending">Pending review</button><button data-f="terms">Terms</button>
+          <button data-f="rules">CES rules</button><button data-f="found">This tender</button>
+        </div>
+        <span id="gl-tender" class="small"></span>
+      </div>
+      <div id="gl-edit"></div>
+      <div id="gl-body"></div>
+    </section>
+  </main>
+
+  <main id="project" class="page" hidden>
+    <nav class="stepper" id="stepper">
+      <button data-step="1"><i>1</i><b>Tender</b><span>details</span></button>
+      <button data-step="2"><i>2</i><b>Upload drawings</b><span id="s2-sub">add the PDFs</span></button>
+      <button data-step="3"><i>3</i><b>Check levels</b><span id="s3-sub">approve each level</span></button>
+      <button data-step="4"><i>4</i><b>Workbook</b><span>view &amp; download</span></button>
+    </nav>
+
+    <!-- STEP 1 -->
+    <section id="step-1" class="step" hidden>
+      <div class="card narrow">
+        <h2>Tender details</h2>
+        <p class="hint">These appear in the workbook header and its file name.</p>
+        <form id="edit-project" class="form">
+          <label>Tender / project name <input name="name" required /></label>
+          <label>Tender number <input name="tender_ref" /></label>
+          <label>Client <input name="client" /></label>
+          <label>Consultant (engineer) <input name="consultant" /></label>
+          <div class="row"><button class="primary">Save &amp; continue &rarr;</button></div>
+        </form>
+      </div>
+    </section>
+
+    <!-- STEP 2 -->
+    <section id="step-2" class="step" hidden>
+      <div class="two">
+        <div class="card">
+          <h2>Upload the tender drawings</h2>
+          <div id="dropzone" class="dropzone">
+            <p><b>Drag &amp; drop files here</b> or</p>
+            <label class="btn">Choose files<input type="file" id="files" multiple hidden
+                   accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.dxf,.dwg" /></label>
+            <p class="hint">PDF, DWG, DXF, JPG, PNG &middot; several files at once is fine</p>
+          </div>
+          <ul id="chosen" class="files"></ul>
+          <p class="hint">Upload all files of the set, e.g. both Working1.pdf and Calcs.pdf.</p>
+          <button id="upload-btn" class="primary wide" disabled>Upload &amp; read drawings</button>
+          <div id="upload-progress" hidden></div>
+          <h3>Uploaded</h3>
+          <ul id="drawing-list" class="files"></ul>
+        </div>
+        <div class="card guide">
+          <h2>What to upload</h2>
+          <ol>
+            <li><b>The tender drawing set as PDF exported from CAD</b> (Revit, AutoCAD, Tekla). Each level's outline /
+              GA plan is measured straight from its linework: slab zones by thickness, openings, columns, walls, folds.</li>
+            <li><b>Optional: your estimator's marked-up copies</b> (e.g. <i>Working1.pdf</i>, <i>Calcs.pdf</i>). They are
+              <u>not</u> used as input - only to show your manual figures next to the measured ones.</li>
+            <li>Detail, section, reinforcement and notes pages are kept for reference automatically. A newer revision of a
+              drawing replaces the older one.</li>
+            <li><b>Scanned PDFs or photos</b> cannot be measured from linework - enter them by hand
+              (or read by AI if it has been switched on).</li>
+          </ol>
+          <div id="results" class="results" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 3 -->
+    <section id="step-3" class="step" hidden>
+      <div id="plan-view" class="card plan dark" hidden>
+        <div class="pv-head">
+          <div>
+            <div class="eyebrow" id="pv-crumb"></div>
+            <h1 class="pv-h1">Interactive concrete take-off</h1>
+          </div>
+          <div class="row">
+            <button onclick="pvTab('Symbol review')">Drawing symbols</button>
+            <button onclick="pvTab('Column inset')">Review column exceptions</button>
+            <span class="pill amber">For supervisor validation</span>
+          </div>
+        </div>
+        <div id="pv-levels" class="pills"></div>
+        <div id="pv-meta" class="row small pv-meta"></div>
+        <div id="pv-tabs" class="tabs"></div>
+        <div id="pv-stats" class="stats"></div>
+        <div class="pv-body">
+          <div class="pv-viewer">
+            <div class="pv-tools"><b id="pv-tabname"></b>
+              <span class="row"><button onclick="pvZoom(-1)">&minus;</button><span id="pv-zoom">100%</span>
+              <button onclick="pvZoom(1)">+</button><button onclick="pvFit()">Fit</button><button onclick="pvFit(true)">Sheet</button>
+              <button onclick="pvPlace('symbol')">Mark symbol</button>
+              <label class="small"><input type="checkbox" id="pv-cols" checked onchange="drawPlan()" /> columns</label></span></div>
+            <div id="pv-canvas" class="pv-canvas"><div id="pv-inner"><img id="pv-img" alt="" /><svg id="pv-svg"></svg></div></div>
+          </div>
+          <aside class="pv-side">
+            <div class="eyebrow">Item details</div>
+            <div id="pv-checks"></div>
+            <div id="pv-detail"><h3>Select a mark</h3><p class="hint">Click a zone on the drawing or a mark below.</p></div>
+            <details open><summary><b>Find a marked item</b></summary><div id="pv-marks" class="marks"></div></details>
+            <div class="pv-legend small">
+              <span><i style="background:#3aa35a"></i>main slab</span><span><i style="background:#e0683f"></i>other thickness</span>
+              <span><i style="background:#9aa0a6"></i>left out</span><span><i class="ring"></i>column</span></div>
+            <p class="hint" style="margin-top:10px">Measured straight from the drawing - the client's markups are not used.</p>
+          </aside>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="bar">
+          <div>
+            <h2>Check each level</h2>
+            <p class="hint">Every level needs a supervisor tick before the workbook is final.
+              <span class="pill ok">Ready</span> = nothing to decide, just approve.
+              <span class="pill warn">To check</span> = the tool needs a decision from you - click the level.</p>
+          </div>
+          <button id="approve-ready" class="primary"></button>
+        </div>
+        <div id="chips" class="chips"></div>
+        <div id="unassigned"></div>
+        <div class="hscroll"><table class="table num levels" id="levels-table"></table></div>
+        <details class="muted-box"><summary id="ref-summary">Reference pages</summary><ul id="ref-list" class="files small"></ul></details>
+        <div id="unknown-card" class="card inset" hidden>
+          <h3>Unknown markup colours</h3>
+          <p class="hint">Only needed if these lines matter. Tell the tool what the colour means once - it remembers it
+            for every future tender (the project's drawings are re-read, so do this before approving levels).</p>
+          <ul id="unknown-list" class="files"></ul>
+        </div>
+        <div class="row end"><button class="primary" onclick="goStep(4)">Next: view workbook &rarr;</button></div>
+      </div>
+
+      <div id="sheet-view" class="card" hidden>
+        <div class="bar"><h2 id="sheet-title">Sheet</h2><button onclick="closeSheet()">Close</button></div>
+        <div class="sheet-body">
+          <div class="preview"><div id="preview-wrap"><img id="preview" alt="" /><div id="boxes"></div></div></div>
+          <div class="items"><table id="item-table" class="table num"></table>
+            <details><summary>Add a line manually</summary>
+              <form id="add-item" class="form inline">
+                <select name="category" id="cat-select"></select>
+                <input name="size" placeholder="Size e.g. 230x450" />
+                <input name="count" type="number" step="any" placeholder="Count" />
+                <input name="length_m" type="number" step="any" placeholder="Length m" />
+                <input name="area_m2" type="number" step="any" placeholder="Area m²" />
+                <button>Add</button>
+              </form>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 4 -->
+    <section id="step-4" class="step" hidden>
+      <div class="card">
+        <div class="bar">
+          <div><h2>Quantities-PT workbook</h2><p class="hint" id="wb-status"></p></div>
+          <div class="row">
+            <a id="dl-ces" class="btn primary">Download Quantities-PT.xlsx</a>
+            <details class="menu"><summary class="btn">More &#9662;</summary><div class="pop">
+              <a id="dl-review" class="btn">Review workbook (all lines)</a>
+              <a id="dl-pdf" class="btn">PDF report</a>
+              <button id="solver-btn" class="btn">Send to Solver</button>
+              <div class="tpl">
+                <b>Workbook format</b>
+                <p class="hint" id="tpl-status">Using the CES Quantities-PT template.</p>
+                <input type="file" id="tpl-file" accept=".xlsx" />
+                <button id="tpl-btn">Use a completed workbook as the format</button>
+              </div>
+            </div></details>
+          </div>
+        </div>
+        <div id="wb-cards" class="chips big"></div>
+        <label class="small"><input type="checkbox" id="hide-empty" checked /> Hide empty placeholder rows</label>
+        <div id="wb-loading" class="loading">Building the workbook…</div>
+        <div class="scroll tall"><table id="wb-table" class="table num wb"></table></div>
+        <details class="muted-box" id="wb-notes-box"><summary id="wb-notes-sum">Notes</summary><table id="wb-notes" class="table"></table></details>
+      </div>
+      <div id="lvl-report" class="card">
+        <div class="bar">
+          <div><h2>Level report &amp; estimating rules</h2>
+            <p class="hint">Per level: the CES estimating rules with their inputs, scenarios and what is still unresolved, and the six-page reconciliation PDF. The PDF and the drawing view use the same saved snapshot.</p></div>
+          <div class="row"><select id="lr-level" onchange="renderRules()"></select>
+            <button onclick="saveSnapshot(false)">Save snapshot</button>
+            <button onclick="saveSnapshot(true)">Sign off</button>
+            <a id="lr-pdf" class="btn primary">Download level PDF</a></div>
+        </div>
+        <p class="hint" id="lr-snap"></p>
+        <div id="lr-rev" class="row small"></div>
+        <div class="scroll"><table id="lr-rules" class="tbl small"></table></div>
+        <h3 style="margin-top:18px">CES ground rules</h3>
+        <p class="hint" id="lr-cesmeta">How the app measures the CES way - learned by comparing the drawings with your estimators' Calcs and workbooks.</p>
+        <div class="scroll"><table id="lr-ces" class="tbl small"></table></div>
+        <h3 style="margin-top:18px">Reported reference values</h3>
+        <p class="hint">Values from a reference workbook (e.g. Book (23).xlsx) or the published handoff fixture, kept exactly as written next to what the app measured. They are never used as input.</p>
+        <div class="row small">
+          <select id="lr-fix"></select><button onclick="loadFixture()">Load published values</button>
+          <span>or import</span><input type="file" id="lr-file" accept=".xlsx" />
+          <input id="lr-sheet" value="Sheet1" style="width:80px" title="sheet" /><input id="lr-col" value="I" style="width:40px" title="value column" />
+          <input id="lr-rows" value="5-7,13-34" style="width:100px" title="rows" /><input id="lr-pour" type="number" value="1" min="1" style="width:55px" title="pour" />
+          <button onclick="importReported()">Import</button></div>
+        <p class="hint" id="lr-repmeta"></p>
+        <div class="scroll"><table id="lr-reported" class="tbl small"></table></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

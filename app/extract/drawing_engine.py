@@ -1,0 +1,1064 @@
+"""Measure a structural outline plan straight from its CAD linework (no markups, no AI).
+
+Works on vector PDFs exported from CAD (Revit/AutoCAD/Tekla). Everything is read from
+the drawing itself:
+
+* concrete slab  - the fill colour the sheet's own legend gives for CONCRETE
+* openings       - white areas and crossed boxes (slab penetrations, lift/stair voids)
+* zones          - the slab is split along the drawn lines; each zone takes the
+                   thickness tag inside it (hexagon "300", "250 RC", "200 MIN") or the
+                   title's default ("250 POST TENSIONED SLAB UNO")
+* scale          - the SCALE 1:n note nearest the plan title
+* columns        - column tags ("C 12" in a circle); dashed = under only, "T" = transfer
+* walls          - thin wall rectangles, grouped by their label (CW, W, SW, BW)
+* edge reo       - slab perimeter + opening perimeters (estimate)
+
+Anything drawn by an estimator on top (PDF annotations, or the estimator's colours
+flattened into the page) is ignored, so the result never copies the client's takeoff.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+
+try:  # optional heavy deps; the engine reports itself unavailable without them
+    import pymupdf as fitz
+    from PIL import Image, ImageDraw
+    from scipy import ndimage as ndi
+except Exception:  # pragma: no cover
+    fitz = None
+
+_DEBUG = False
+_KEEP = None          # debugging/learning hook: keeps the label arrays of the last sheet
+S = 3                           # raster pixels per PDF point
+PT_M = 0.0254 / 72              # metres per point at 1:1
+# estimator markup colours that are sometimes flattened into the page content
+MARKUP_FILLS = [(1.0, 0.93, 0.34), (0.75, 1.0, 1.0), (1.0, 1.0, 0.8), (0.25, 0.88, 0.82),
+                (1.0, 0.0, 0.0), (1.0, 0.41, 0.12)]
+DEFAULT_CONCRETE = (0.94, 0.94, 0.94)
+EXCLUDE_WORDS = {"BONDEK": "Bondek / composite deck - outside the PT slab",
+                 "BY OTHERS": "Shown as work by others"}
+
+
+@dataclass
+class Zone:
+    id: int
+    area_m2: float
+    thickness: str              # "250", or "" when unknown
+    tag: str                    # text of the tag(s) inside, "" when it takes the default
+    kind: str                   # default | tagged | rc | min | excluded
+    include: bool
+    reason: str = ""
+    perimeter_m: float = 0.0
+    centre: tuple[float, float] = (0, 0)
+    cells: list[int] = field(default_factory=list)
+
+
+@dataclass
+class SheetMeasure:
+    ok: bool
+    scale: int = 0
+    default_thk: str = ""
+    zones: list[Zone] = field(default_factory=list)
+    openings_m2: float = 0.0
+    columns: list[dict] = field(default_factory=list)
+    walls: dict[str, float] = field(default_factory=dict)
+    edge_m: float = 0.0
+    concrete_colour: tuple = DEFAULT_CONCRETE
+    notes: list[str] = field(default_factory=list)
+    overlay_png: str = ""
+    runs: list[dict] = field(default_factory=list)     # folds, construction joints (lines on the plan)
+    sheet_info: dict = field(default_factory=dict)      # drawing number, revision, issue status
+    uno: dict = field(default_factory=dict)             # 'unless noted otherwise' defaults read first
+    beams: list[dict] = field(default_factory=list)
+
+    @property
+    def included_m2(self) -> float:
+        return round(sum(z.area_m2 for z in self.zones if z.include), 2)
+
+
+def available() -> bool:
+    return fitz is not None
+
+
+def _near(c, lst, t=0.03):
+    return any(all(abs(a - b) < t for a, b in zip(c, l)) for l in lst)
+
+
+def _polys(p):
+    polys, cur = [], []
+    for it in p["items"]:
+        if it[0] == "re":
+            r = it[1]
+            polys.append([(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)])
+            continue
+        if it[0] == "qu":
+            q = it[1]
+            polys.append([(q.ul.x, q.ul.y), (q.ur.x, q.ur.y), (q.lr.x, q.lr.y), (q.ll.x, q.ll.y)])
+            continue
+        pts = [it[1]] + ([it[2], it[3], it[4]] if it[0] == "c" else [it[2]])
+        if cur and (abs(cur[-1][0] - pts[0].x) > 0.01 or abs(cur[-1][1] - pts[0].y) > 0.01):
+            polys.append(cur)
+            cur = []
+        if not cur:
+            cur = [(pts[0].x, pts[0].y)]
+        cur += [(q.x, q.y) for q in pts[1:]]
+    if cur:
+        polys.append(cur)
+    return [q for q in polys if len(q) >= 3]
+
+
+# ------------------------------------------------------------------ sheet facts
+def sheet_scale(pg) -> int:
+    """SCALE 1:n nearest the biggest 'PLAN' title (part plans on the sheet use other scales)."""
+    blocks = pg.get_text("dict")["blocks"]
+    spans = [sp for b in blocks for l in b.get("lines", []) for sp in l["spans"]]
+    scales = [(sp, int(m.group(1))) for sp in spans
+              if (m := re.search(r"SCALE\s*:?\s*1\s*:\s*(\d+)", sp["text"], re.I))]
+    if not scales:
+        m = re.search(r"1\s*:\s*(\d{2,4})", pg.get_text())
+        return int(m.group(1)) if m else 100
+    titles = [sp for sp in spans if "PLAN" in sp["text"].upper() and len(sp["text"]) > 8]
+    if not titles:
+        return scales[0][1]
+    t = max(titles, key=lambda sp: sp["size"])
+    tx, ty = (t["bbox"][0] + t["bbox"][2]) / 2, (t["bbox"][1] + t["bbox"][3]) / 2
+    return min(scales, key=lambda s: math.hypot((s[0]["bbox"][0] + s[0]["bbox"][2]) / 2 - tx,
+                                                (s[0]["bbox"][1] + s[0]["bbox"][3]) / 2 - ty))[1]
+
+
+UNO_RE = r"(?:U\.?\s?N\.?\s?O\.?|UNLESS\s+NOTED\s+OTHERWISE|UNLESS\s+OTHERWISE\s+NOTED)"
+SLAB_UNO = re.compile(
+    r"(\d{3})\s*(?:MM\s*)?(?P<min>MIN(?:IMUM)?\.?\s*)?(?:THICK\s*)?"
+    r"(?P<kind>POST[\s-]*TENSIONED|P\.?T\.?|RC|R\.C\.|REINFORCED\s+CONCRETE|BAND\s*BEAM)?\s*"
+    r"(?:FLAT\s+)?(?:SLAB|PLATE)S?\s*(?:THICK\s*)?" + UNO_RE, re.I)
+
+
+def uno_notes(pg_or_text) -> dict:
+    """Read every 'Unless Noted Otherwise' statement on the sheet. The slab default
+    (e.g. '250 POST TENSIONED SLAB UNO') is what every un-tagged area of the slab gets;
+    other UNO notes (fold sizes, clearances, trimmers ...) are kept for the reviewer."""
+    if hasattr(pg_or_text, "get_text"):
+        blocks = pg_or_text.get_text("dict")["blocks"]
+        spans = [(sp["text"], sp["size"]) for b in blocks for l in b.get("lines", []) for sp in l["spans"]]
+        lines = []
+        for b in blocks:
+            for l in b.get("lines", []):
+                t = " ".join(sp["text"].strip() for sp in l["spans"]).strip()
+                if t:
+                    lines.append((t, max(sp["size"] for sp in l["spans"])))
+        text = pg_or_text.get_text()
+    else:
+        text, lines = pg_or_text, [(x, 10) for x in pg_or_text.split("\n")]
+    flat = re.sub(r"\s+", " ", text.replace("\n", " "))
+    slab = []
+    for m in SLAB_UNO.finditer(flat):
+        kind = (m.group("kind") or "").upper().replace(" ", "")
+        kind = "PT" if kind.startswith(("POST", "P.T", "PT")) else ("RC" if kind.startswith(("RC", "R.C", "REINFORCED")) else
+                                                                  ("BB" if kind.startswith("BAND") else ""))
+        # the slab UNO in the plan title is printed large - prefer it
+        size = max((sz for t, sz in lines if m.group(1) in t and re.search(UNO_RE, t, re.I)), default=0)
+        slab.append({"thickness": m.group(1), "kind": kind or "PT", "minimum": bool(m.group("min")),
+                     "text": m.group(0).strip(), "size": size})
+    slab.sort(key=lambda x: -x["size"])
+    other = []
+    for t, _ in lines:
+        if re.search(UNO_RE, t, re.I) and not SLAB_UNO.search(t):
+            t2 = re.sub(r"^\s*\d+\.\s*", "", t).strip()
+            if t2 and t2 not in other:
+                other.append(t2)
+    folds = [m.group(1) for o in other for m in [re.search(r"(\d{2,4})\s*(?:MM\s*)?FOLD", o, re.I)] if m]
+    return {"slab": slab[0] if slab else None, "slab_candidates": slab, "fold_default": folds[0] if folds else "",
+            "other": other[:20]}
+
+
+def default_thickness(text: str) -> str:
+    u = uno_notes(text)
+    return u["slab"]["thickness"] if u["slab"] else ""
+
+def concrete_colour(pg, drawings) -> tuple:
+    """Fill colour of the CONCRETE swatch in the sheet's own legend. Several swatches sit
+    near the word, so take the candidate colour that covers the most of the sheet."""
+    words = pg.get_text("words")
+    total: dict[tuple, float] = {}
+    for p in drawings:
+        f = p.get("fill")
+        if f is not None:
+            k = tuple(round(x, 3) for x in f)
+            total[k] = total.get(k, 0) + p["rect"].width * p["rect"].height
+    cands: set[tuple] = set()
+    for w in words:
+        if w[4].upper() != "CONCRETE":
+            continue
+        r = fitz.Rect(w[:4])
+        for p in drawings:
+            f = p.get("fill")
+            if f is None or min(f) > 0.985 or max(f) < 0.3:
+                continue
+            pr = p["rect"]
+            if pr.width > 60 or pr.height > 60 or pr.width < 4 or pr.height < 4:
+                continue
+            d = math.hypot((pr.x0 + pr.x1) / 2 - (r.x0 + r.x1) / 2, (pr.y0 + pr.y1) / 2 - (r.y0 + r.y1) / 2)
+            if d < 80:
+                cands.add(tuple(round(x, 3) for x in f))
+    cands = {c for c in cands if not _near(c, MARKUP_FILLS)}
+    if not cands:
+        return DEFAULT_CONCRETE
+    best = max(cands, key=lambda c: total.get(c, 0))
+    return best if total.get(best, 0) > 20000 else DEFAULT_CONCRETE
+
+
+def thickness_tags(pg, drawings) -> list[dict]:
+    """Numbers inside small tag shapes (hexagon / box): '300', '250 RC', '200 MIN'."""
+    words = pg.get_text("words")
+    boxes = []
+    for p in drawings:
+        r = p["rect"]
+        if not (14 < r.width < 40 and 12 < r.height < 40):
+            continue
+        it = p["items"]
+        if (len(it) == 1 and it[0][0] == "re") or (5 <= len(it) <= 7 and all(i[0] == "l" for i in it)):
+            boxes.append(r)
+    out = []
+    for b in boxes:
+        ws = [w for w in words if b.contains(fitz.Rect(w[:4]))]
+        num = [w for w in ws if re.fullmatch(r"\d{3,4}", w[4])]
+        if not num:
+            continue
+        extra = " ".join(w[4] for w in ws if w not in num).upper()
+        kind = "rc" if "RC" in extra.split() else ("min" if "MIN" in extra else "pt")
+        c = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)
+        if not any(math.hypot(c[0] - o["x"], c[1] - o["y"]) < 3 for o in out):
+            out.append({"t": num[0][4], "kind": kind, "x": c[0], "y": c[1], "text": " ".join(w[4] for w in ws)})
+    return out
+
+
+def column_tags(pg, drawings) -> list[dict]:
+    words = pg.get_text("words")
+    legend_anchor = pg.search_for("CONCRETE COLUMN") + pg.search_for("STEEL COLUMN")
+    curves = []
+    for p in drawings:
+        dashed = bool(p.get("dashes") and not str(p["dashes"]).startswith("[] "))
+        for it in p["items"]:
+            if it[0] == "c":
+                curves.append((it[1], dashed))
+    tags = []
+    for w in words:
+        if w[4] not in ("C", "UC"):
+            continue
+        cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+        num = [x for x in words if re.fullmatch(r"\d+[A-Za-z]?", x[4])
+               and math.hypot((x[0] + x[2]) / 2 - cx, (x[1] + x[3]) / 2 - cy) < 14]
+        if not num:
+            continue
+        n = num[0]
+        mx, my = (cx + (n[0] + n[2]) / 2) / 2, (cy + (n[1] + n[3]) / 2) / 2
+        if any(math.hypot(mx - (r.x0 + r.x1) / 2, my - (r.y0 + r.y1) / 2) < 160 for r in legend_anchor):
+            continue
+        ring = [c for c in curves if 7 < math.hypot(c[0].x - mx, c[0].y - my) < 13]
+        dashed = (len(ring) > 0 and sum(c[1] for c in ring) >= len(ring) / 2) or len(ring) > 8
+        transfer = any(x[4] == "T" and math.hypot((x[0] + x[2]) / 2 - mx, (x[1] + x[3]) / 2 - my) < 30 for x in words)
+        kind = "under" if dashed else ("transfer" if transfer else ("steel" if w[4] == "UC" else "column"))
+        if not any(math.hypot(mx - t["x"], my - t["y"]) < 5 for t in tags):
+            tags.append({"label": f"{w[4]}{n[4]}", "kind": kind, "x": mx, "y": my, "circle_seen": bool(ring)})
+    return tags
+
+
+def wall_candidates(pg, drawings, mpp) -> dict[str, float]:
+    """Thin wall rectangles grouped by label type; '(O)' (over: the wall starts on this slab)
+    and '(U)' (under) markers next to the label are kept, e.g. 'W(O)'."""
+    allw = pg.get_text("words")
+    words = [w for w in allw if re.fullmatch(r"(T?CW|SW|BW|PCW|T?W)\d+(\.\d+)?\w*", w[4])]
+
+    def suffix(w):
+        for x in allw:
+            if re.fullmatch(r"\((U|O|UO|OU|O/U|U/O)\)", x[4]) and math.hypot(
+                    (x[0] + x[2]) / 2 - (w[0] + w[2]) / 2, (x[1] + x[3]) / 2 - (w[1] + w[3]) / 2) < 22:
+                return x[4].replace("/", "")
+        return ""
+    sfx = {id(w): suffix(w) for w in words}
+    seen, out = [], {}
+    for p in drawings:
+        f = p.get("fill")
+        if f is None or min(f) < 0.97:
+            continue
+        for it in p["items"]:
+            if it[0] != "re":
+                continue
+            r = it[1]
+            a, b = sorted((r.width * mpp, r.height * mpp))
+            if not (0.14 <= a <= 0.45 and b >= 0.6 and b / a >= 2.5):
+                continue
+            c = ((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+            if any(abs(c[0] - s[0]) < 1 and abs(c[1] - s[1]) < 1 for s in seen):
+                continue
+            seen.append(c)
+            best = None
+            for x in words:
+                dd = math.hypot((x[0] + x[2]) / 2 - c[0], (x[1] + x[3]) / 2 - c[1]) * mpp
+                if dd < 1.2 and (best is None or dd < best[0]):
+                    best = (dd, x)
+            k = (re.match(r"[A-Z]+", best[1][4]).group(0) + sfx[id(best[1])]) if best else "unlabelled"
+            out[k] = round(out.get(k, 0) + b, 2)
+    return out
+
+
+def title_block(pg) -> dict:
+    """Drawing number, revision (the value under the 'Revision' label) and issue status."""
+    lines = []
+    for b in pg.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            t = "".join(sp["text"] for sp in l["spans"]).strip()
+            if t:
+                lines.append((t, l["bbox"], l["dir"], max(sp["size"] for sp in l["spans"])))
+    words = pg.get_text("words")
+    nums = [(m.group(0), x[3]) for x in lines
+            for m in [re.search(r"\b[A-Z0-9]{2,}(?:-[A-Z0-9]{1,}){3,}\b", x[0])] if m]
+    number = max(nums, key=lambda c: c[1])[0] if nums else ""
+    rev = ""
+    for t, bb, dr, _ in lines:
+        if not re.fullmatch(r"(?i)rev(ision)?\.?", t):
+            continue
+        down = (-dr[1], dr[0])
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        best = None
+        for w in words:
+            if not re.fullmatch(r"[A-Z]{1,2}\d{0,2}|P\d{1,2}|C\d{1,2}|\d{1,2}|[A-Z]\.\d", w[4]):
+                continue
+            v = ((w[0] + w[2]) / 2 - cx, (w[1] + w[3]) / 2 - cy)
+            along, across = v[0] * dr[0] + v[1] * dr[1], v[0] * down[0] + v[1] * down[1]
+            if abs(along) < 30 and 4 < across < 45 and (best is None or across < best[0]):
+                best = (across, w[4])
+        if best:
+            rev = best[1]
+            break
+    text = re.sub(r"\s+", " ", pg.get_text().upper())
+    text = re.sub(r"NOT (?:TO BE )?(?:USED )?FOR CONSTRUCTION", " ", text)
+    status = next((st for st in ("FOR CONSTRUCTION", "FOR TENDER", "PRELIMINARY", "FOR APPROVAL", "FOR COORDINATION",
+                                 "FOR INFORMATION") if st in text), "")
+    return {"drawing_number": number, "revision": rev, "issue_status": status.title()}
+
+
+# ------------------------------------------------------------------ runs: folds (setdowns) and construction joints
+def _axis_segments(drawings, maxgrey=0.7):
+    H, V = [], []
+    for p in drawings:
+        c = p.get("color")
+        if c is None or max(c) > maxgrey:
+            continue
+        for it in p["items"]:
+            if it[0] == "l":
+                pairs = [(it[1], it[2])]
+            elif it[0] == "re":
+                r = it[1]
+                pairs = [((r.x0, r.y0), (r.x1, r.y0)), ((r.x1, r.y0), (r.x1, r.y1)),
+                         ((r.x0, r.y1), (r.x1, r.y1)), ((r.x0, r.y0), (r.x0, r.y1))]
+            else:
+                continue
+            for a, b in pairs:
+                ax, ay = (a.x, a.y) if hasattr(a, "x") else a
+                bx, by = (b.x, b.y) if hasattr(b, "x") else b
+                if abs(ay - by) < 0.3 and abs(ax - bx) > 0.5:
+                    H.append((ay, min(ax, bx), max(ax, bx)))
+                elif abs(ax - bx) < 0.3 and abs(ay - by) > 0.5:
+                    V.append((ax, min(ay, by), max(ay, by)))
+    return np.array(H or [(0, 0, 0)]), np.array(V or [(0, 0, 0)])
+
+
+def _extent(arr, k, pos, gap=1.0):
+    on = arr[np.abs(arr[:, 0] - k) < 0.6]
+    groups = []
+    for _, a, b in sorted(on.tolist(), key=lambda t: t[1]):
+        if groups and a <= groups[-1][1] + gap:
+            groups[-1][1] = max(groups[-1][1], b)
+        else:
+            groups.append([a, b])
+    for a, b in groups:
+        if a - 1 <= pos <= b + 1:
+            return b - a, (a, b)
+    return 0.0, None
+
+
+def _dash_chains(drawings, maxdash=9.0, gap=7.0):
+    """Dashed lines exported as many short strokes: rebuild them as continuous runs."""
+    H, V = {}, {}
+    for p in drawings:
+        c = p.get("color")
+        if c is None or max(c) > 0.1:
+            continue
+        for it in p["items"]:
+            if it[0] != "l":
+                continue
+            a, b = it[1], it[2]
+            L = math.hypot(b.x - a.x, b.y - a.y)
+            if not (0.8 < L <= maxdash):
+                continue
+            if abs(a.y - b.y) < 0.3:
+                H.setdefault(round(a.y * 2) / 2, []).append((min(a.x, b.x), max(a.x, b.x)))
+            elif abs(a.x - b.x) < 0.3:
+                V.setdefault(round(a.x * 2) / 2, []).append((min(a.y, b.y), max(a.y, b.y)))
+    segs = []
+    for orient, D in (("H", H), ("V", V)):
+        for k, iv in D.items():
+            iv.sort()
+            cur, n = None, 0
+            for s0, e0 in iv + [(1e9, 1e9)]:
+                if cur and s0 - cur[1] <= gap:
+                    cur[1] = max(cur[1], e0)
+                    n += 1
+                    continue
+                if cur and n >= 3:
+                    segs.append((cur[0], k, cur[1], k) if orient == "H" else (k, cur[0], k, cur[1]))
+                cur, n = [s0, e0], 1
+    # group touching runs into outlines
+    par = list(range(len(segs)))
+
+    def f(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+    for i in range(len(segs)):
+        for j in range(i + 1, len(segs)):
+            a, b = segs[i], segs[j]
+            if any(math.hypot(p[0] - q[0], p[1] - q[1]) <= 4 for p in ((a[0], a[1]), (a[2], a[3]))
+                   for q in ((b[0], b[1]), (b[2], b[3]))):
+                par[f(i)] = f(j)
+    groups: dict[int, list] = {}
+    for i in range(len(segs)):
+        groups.setdefault(f(i), []).append(segs[i])
+    return list(groups.values())
+
+
+def _seg_dist(px, py, s):
+    x0, y0, x1, y1 = s
+    dx, dy = x1 - x0, y1 - y0
+    t = max(0.0, min(1.0, ((px - x0) * dx + (py - y0) * dy) / (dx * dx + dy * dy or 1)))
+    return math.hypot(px - (x0 + t * dx), py - (y0 + t * dy))
+
+
+def fold_runs(pg, drawings, mpp, box, outline_max: int = 200) -> list[dict]:
+    """Setdown labels (-120, -1600 ...) with their level-marker stem; the fold is the
+    edge line the stem lands on. Class = setdown in mm, run = that edge's length."""
+    H, V = _axis_segments(drawings)
+    out = []
+    chains, used_outlines = None, set()
+    for w in pg.get_text("words"):
+        m = re.fullmatch(r"-(\d{2,4})", w[4])
+        if not m:
+            continue
+        cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+        if not box.contains(fitz.Point(cx, cy)):
+            continue
+        best = None
+        for x, y0, y1 in V:
+            if 4 < y1 - y0 < 26 and abs(x - cx) < 22 and min(abs(y0 - cy), abs(y1 - cy)) < 26:
+                for ye in (y0, y1):
+                    L, g = _extent(H, ye, x)
+                    if L > 15 and (best is None or abs(ye - cy) < best[0]):
+                        best = (abs(ye - cy), L, ((g[0], ye), (g[1], ye)))
+        for y, x0, x1 in H:
+            if 4 < x1 - x0 < 26 and abs(y - cy) < 22 and min(abs(x0 - cx), abs(x1 - cx)) < 26:
+                for xe in (x0, x1):
+                    L, g = _extent(V, xe, y)
+                    if L > 15 and (best is None or abs(xe - cx) < best[0]):
+                        best = (abs(xe - cx), L, ((xe, g[0]), (xe, g[1])))
+        if best is not None and any(o["line"] and abs(o["line"][0][0] - best[2][0][0]) < 0.5 and abs(o["line"][0][1] - best[2][0][1]) < 0.5
+                                    and abs(o["line"][1][0] - best[2][1][0]) < 0.5 and abs(o["line"][1][1] - best[2][1][1]) < 0.5
+                                    and o["size"] == m.group(1) for o in out):
+            continue        # two labels on the same edge
+        rec = {"kind": "fold", "size": m.group(1), "length_m": round(best[1] * mpp, 2) if best else 0.0,
+               "line": best[2] if best else None, "label": (cx, cy), "found": best is not None, "method": "edge"}
+        # CES rule (learned from the estimator's Calcs): a shallow setdown (balcony, wet area) is
+        # measured along its whole dashed outline, a deep one along its single step edge
+        if int(m.group(1)) <= outline_max:
+            if chains is None:
+                chains = _dash_chains(drawings)
+            near = None
+            for g in chains:
+                dd = min(_seg_dist(cx, cy, sg) for sg in g)
+                if dd < 45 and (near is None or dd < near[0]):
+                    near = (dd, g)
+            if near is not None and id(near[1]) in used_outlines:
+                continue        # another label of the same setdown - already counted
+            if near is not None:
+                L = sum(abs(sg[2] - sg[0]) + abs(sg[3] - sg[1]) for sg in near[1]) * mpp
+                if L > rec["length_m"]:
+                    used_outlines.add(id(near[1]))
+                    rec.update(length_m=round(L, 2), found=True, method="outline",
+                               lines=[((sg[0], sg[1]), (sg[2], sg[3])) for sg in near[1]], line=None)
+        out.append(rec)
+    return out
+
+
+def joint_runs(pg, drawings, mpp, box) -> list[dict]:
+    """Construction joints: coloured lines next to a 'C.J' label."""
+    labels = [((w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in pg.get_text("words")
+              if re.fullmatch(r"C\.?J\.?|CJ", w[4], re.I)]
+    labels = [l for l in labels if box.contains(fitz.Point(*l))]
+    segs = []
+    for p in drawings:
+        c = p.get("color")
+        if c is None or (max(c) - min(c)) < 0.4 or (p.get("width") or 0) < 0.8:   # coloured, heavy
+            continue
+        for it in p["items"]:
+            if it[0] == "l":
+                segs.append((it[1].x, it[1].y, it[2].x, it[2].y))
+    out = []
+    used = set()
+    for lx, ly in labels:
+        best = None
+        for i, (x0, y0, x1, y1) in enumerate(segs):
+            if i in used:
+                continue
+            # distance from label to segment
+            dx, dy = x1 - x0, y1 - y0
+            t = max(0, min(1, ((lx - x0) * dx + (ly - y0) * dy) / (dx * dx + dy * dy or 1)))
+            dd = math.hypot(lx - (x0 + t * dx), ly - (y0 + t * dy))
+            if dd < 25 and (best is None or dd < best[0]):
+                best = (dd, i)
+        if best is None:
+            continue
+        used.add(best[1])
+        x0, y0, x1, y1 = segs[best[1]]
+        out.append({"kind": "cj", "size": "", "length_m": round(math.hypot(x1 - x0, y1 - y0) * mpp, 2),
+                    "line": ((x0, y0), (x1, y1)), "label": (lx, ly), "found": True})
+    return out
+
+
+def beam_candidates(pg, zones_cells, tags, words, mpp, dflt) -> list[dict]:
+    """Deep tagged zones (tag >= 2x the main slab) read as beams/bands: D = tag,
+    W = a dimension written inside or beside it, L = area / W."""
+    out = []
+    base = int(dflt) if dflt.isdigit() else 250
+    for t in tags:
+        d = int(t["t"])
+        if d < 2 * base or d > 3000:
+            continue
+        dims = [int(w[4]) for w in words if re.fullmatch(r"\d{3,4}", w[4]) and w[4] != t["t"]
+                and math.hypot((w[0] + w[2]) / 2 - t["x"], (w[1] + w[3]) / 2 - t["y"]) < 45 and 300 <= int(w[4]) <= 6000]
+        area = zones_cells.get((round(t["x"]), round(t["y"])), 0.0)
+        dims = [x for x in dims if 1000 <= x <= 4000]       # band/beam widths
+        width = max(dims) if dims else 0
+        length = round(area / (width / 1000), 2) if width and area else 0.0
+        if length > 40:                                       # not a credible single beam - ask instead
+            length = 0.0
+        out.append({"kind": "beam", "size": f"{width or 'xxx'}W x {d}D", "length_m": length, "label": (t["x"], t["y"]),
+                    "line": None, "found": bool(width and area), "area_m2": round(area, 2)})
+    return out
+
+
+# ------------------------------------------------------------------ outline tracing (numpy only)
+_NB = [(-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1)]   # clockwise from N
+
+
+def _trace(mask) -> list[tuple[int, int]]:
+    """Moore-neighbour trace of the outer boundary of the single 8-connected blob in mask."""
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return []
+    i = int(np.lexsort((xs, ys))[0])
+    start = (int(ys[i]), int(xs[i]))
+    h, w = mask.shape
+
+    def on(y, x):
+        return 0 <= y < h and 0 <= x < w and mask[y, x]
+
+    pts = [start]
+    cur, back = start, 6                     # we arrived from the west
+    for _ in range(4 * mask.size):
+        found = False
+        for k in range(8):
+            d = (back + 1 + k) % 8
+            ny, nx = cur[0] + _NB[d][0], cur[1] + _NB[d][1]
+            if on(ny, nx):
+                back = (d + 4) % 8
+                cur = (ny, nx)
+                found = True
+                break
+        if not found or cur == start:
+            break
+        pts.append(cur)
+    return pts
+
+
+def _dp(a, tol):
+    """Douglas-Peucker on an open polyline (n x 2 array); returns kept indices."""
+    keep = np.zeros(len(a), bool)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(a) - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        if hi <= lo + 1:
+            continue
+        p0, d = a[lo], a[hi] - a[lo]
+        n = math.hypot(d[0], d[1]) or 1e-9
+        seg = a[lo + 1:hi]
+        dist = np.abs(d[0] * (seg[:, 1] - p0[1]) - d[1] * (seg[:, 0] - p0[0])) / n
+        j = int(np.argmax(dist))
+        if dist[j] > tol:
+            keep[lo + 1 + j] = True
+            stack += [(lo, lo + 1 + j), (lo + 1 + j, hi)]
+    return keep
+
+
+def _simplify(pts, tol):
+    """Douglas-Peucker on a closed ring of (y, x) points."""
+    if len(pts) < 4:
+        return pts
+    a = np.asarray(pts, float)
+    far = int(np.argmax(np.hypot(a[:, 0] - a[0, 0], a[:, 1] - a[0, 1])))
+    if far == 0:
+        return pts
+    first = a[:far + 1]
+    second = np.vstack([a[far:], a[:1]])
+    k1, k2 = _dp(first, tol), _dp(second, tol)
+    return [tuple(p) for p in first[k1]] + [tuple(p) for p in second[k2][1:-1]]
+
+
+def _rings(mask, min_px=20, tol=1.2):
+    """Outer boundaries and hole boundaries of every blob in mask, simplified."""
+    out = []
+    lab, n = ndi.label(mask, structure=np.ones((3, 3)))
+    for i, sl in enumerate(ndi.find_objects(lab), start=1):
+        sub = lab[sl] == i
+        if sub.sum() < min_px:
+            continue
+        oy, ox = sl[0].start, sl[1].start
+        ring = _simplify(_trace(sub), tol)
+        if len(ring) >= 3:
+            out.append([(y + oy, x + ox) for y, x in ring])
+        holes = ndi.binary_fill_holes(sub) & ~sub
+        hl, hn = ndi.label(holes)
+        for j, hs in enumerate(ndi.find_objects(hl), start=1):
+            hsub = hl[hs] == j
+            if hsub.sum() < min_px:
+                continue
+            r = _simplify(_trace(hsub), tol)
+            if len(r) >= 3:
+                out.append([(y + oy + hs[0].start, x + ox + hs[1].start) for y, x in r])
+    return out
+
+
+def _ring_length(ring) -> float:
+    a = np.asarray(ring + ring[:1], float)
+    return float(np.hypot(*np.diff(a, axis=0).T).sum())
+
+
+# ------------------------------------------------------------------ main
+def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> SheetMeasure:
+    if fitz is None:
+        return SheetMeasure(ok=False, notes=["drawing engine needs pymupdf, pillow, scipy"])
+    doc = fitz.open(pdf_path)
+    pg = doc[page_index]
+    drawings = pg.get_drawings()
+    if len(drawings) < 300:
+        return SheetMeasure(ok=False, notes=["not a vector CAD drawing (scanned or too little linework)"])
+    text = pg.get_text()
+    n = sheet_scale(pg)
+    mpp = PT_M * n
+    px_m2 = (mpp / S) ** 2
+    concrete = concrete_colour(pg, drawings)
+    W, H = int(pg.mediabox.width * S) + 4, int(pg.mediabox.height * S) + 4
+
+    # 1. concrete mask (painter's order: concrete fill on, large white areas off)
+    im = Image.new("L", (W, H), 0)
+    dr = ImageDraw.Draw(im)
+    for p in drawings:
+        f = p.get("fill")
+        if f is None:
+            continue
+        f = tuple(round(x, 2) for x in f)
+        if _near(f, MARKUP_FILLS) and not _near(f, [concrete]):
+            continue
+        r = p["rect"]
+        if _near(f, [concrete], 0.015):
+            val = 255
+        elif _near(f, [(1.0, 1.0, 1.0)], 0.01):
+            if r.width * r.height * mpp * mpp < 1.5:      # text masks / tag backgrounds
+                continue
+            val = 0
+        else:
+            continue
+        for poly in _polys(p):
+            dr.polygon([(x * S, y * S) for x, y in poly], fill=val)
+    # crossed boxes = openings (lift/stair voids, penetrations >= 0.6 m)
+    diags: dict = {}
+    for p in drawings:
+        for it in p["items"]:
+            if it[0] != "l":
+                continue
+            a, b = it[1], it[2]
+            if abs(a.x - b.x) < 6 or abs(a.y - b.y) < 6:
+                continue
+            key = (round(min(a.x, b.x) / 2), round(min(a.y, b.y) / 2), round(max(a.x, b.x) / 2), round(max(a.y, b.y) / 2))
+            diags.setdefault(key, set()).add((b.y - a.y) * (b.x - a.x) > 0)
+    for k, v in diags.items():
+        if len(v) == 2:
+            x0, y0, x1, y1 = [c * 2 for c in k]
+            if (x1 - x0) * mpp >= 0.6 and (y1 - y0) * mpp >= 0.6:
+                dr.rectangle([x0 * S, y0 * S, x1 * S, y1 * S], fill=0)
+    m = np.array(im) > 0
+    m = ndi.binary_opening(m, iterations=1)
+    lab, k = ndi.label(m)
+    if not k:
+        return SheetMeasure(ok=False, scale=n, notes=["no concrete fill found on this sheet"])
+    sizes = ndi.sum(m, lab, range(1, k + 1)) * px_m2
+    main = int(np.argmax(sizes))
+    if sizes[main] < 20:
+        return SheetMeasure(ok=False, scale=n, notes=["concrete area too small - not a slab plan"])
+    objs = ndi.find_objects(lab)
+    mb = objs[main]
+    pad_y, pad_x = int((mb[0].stop - mb[0].start) * 0.1), int((mb[1].stop - mb[1].start) * 0.1)
+    keep = []
+    for i, sl in enumerate(objs):    # same plan only (part plans elsewhere on the sheet use other scales)
+        if sizes[i] < 2:
+            continue
+        if (sl[0].start < mb[0].stop + pad_y and sl[0].stop > mb[0].start - pad_y and
+                sl[1].start < mb[1].stop + pad_x and sl[1].stop > mb[1].start - pad_x):
+            keep.append(i + 1)
+    m = np.isin(lab, keep)
+    filled = ndi.binary_fill_holes(m)
+    holes = filled & ~m
+    hl, hk = ndi.label(holes)
+    hs = ndi.sum(holes, hl, range(1, hk + 1)) * px_m2 if hk else np.array([])
+    openings = float(sum(a for a in hs if a >= 0.5))
+
+    # 2. zones: cut the concrete along dark linework
+    ln = Image.new("L", (W, H), 0)
+    dl = ImageDraw.Draw(ln)
+    hatch = Image.new("L", (W, H), 0)
+    dh = ImageDraw.Draw(hatch)
+    for p in drawings:
+        c = p.get("color")
+        if c is None:
+            continue
+        if max(c) > 0.35:
+            # light diagonal hatching (cross-hatched areas: existing / by others)
+            if max(c) <= 0.85 and (p.get("width") or 0) < 0.6:
+                for it in p["items"]:
+                    if it[0] == "l":
+                        a, b = it[1], it[2]
+                        if abs(a.x - b.x) > 2 and abs(a.y - b.y) > 2 and math.hypot(a.x - b.x, a.y - b.y) < 150:
+                            dh.line([(a.x * S, a.y * S), (b.x * S, b.y * S)], fill=255, width=1)
+            continue
+        for it in p["items"]:
+            if it[0] == "l":
+                a, b = it[1], it[2]
+                dl.line([(a.x * S, a.y * S), (b.x * S, b.y * S)], fill=255, width=2)
+            elif it[0] == "re":
+                r = it[1]
+                dl.rectangle([r.x0 * S, r.y0 * S, r.x1 * S, r.y1 * S], outline=255, width=2)
+            elif it[0] == "c":
+                dl.line([(q.x * S, q.y * S) for q in it[1:5]], fill=255, width=2)
+    # work only on the plan's bounding box (same result, a fraction of the sheet)
+    ys_, xs_ = np.nonzero(m)
+    pad = 12
+    y0, y1 = max(0, ys_.min() - pad), min(H, ys_.max() + pad + 1)
+    x0, x1 = max(0, xs_.min() - pad), min(W, xs_.max() + pad + 1)
+    mc = m[y0:y1, x0:x1]
+    lines = ndi.binary_closing(np.array(ln)[y0:y1, x0:x1] > 0, structure=np.ones((3, 3)), iterations=3)
+    cells = mc & ~lines
+    cl, ck = ndi.label(cells)
+    csz = np.bincount(cl.ravel(), minlength=ck + 1)[1:] * px_m2 if ck else np.array([])
+    big = np.zeros(ck + 1, bool)
+    big[1:] = csz >= 2.0
+    seed = np.where(big[cl], cl, 0)
+    if seed.max() == 0:
+        seed = cl
+    _, (iy, ix) = ndi.distance_transform_edt(seed == 0, return_indices=True)
+    full = np.zeros(m.shape, dtype=np.int32)
+    full[y0:y1, x0:x1] = np.where(mc, seed[iy, ix], 0)
+    hatch_px = np.array(hatch) > 0
+
+    uno = uno_notes(pg)
+    dflt = uno["slab"]["thickness"] if uno["slab"] else ""
+    if _KEEP is not None:
+        _KEEP.update(full=full, m=m, S=S, mpp=mpp, box=(y0, y1, x0, x1))
+    tags = thickness_tags(pg, drawings)
+    words = pg.get_text("words")
+    cell_tags: dict[int, list] = {}
+    for t in tags:
+        yy, xx = int(t["y"] * S), int(t["x"] * S)
+        if 0 <= yy < H and 0 <= xx < W and full[yy, xx]:
+            cell_tags.setdefault(int(full[yy, xx]), []).append(t)
+    cell_words: dict[int, str] = {}
+    for w in words:
+        yy, xx = int((w[1] + w[3]) / 2 * S), int((w[0] + w[2]) / 2 * S)
+        if 0 <= yy < H and 0 <= xx < W and full[yy, xx]:
+            cell_words[int(full[yy, xx])] = cell_words.get(int(full[yy, xx]), "") + " " + w[4].upper()
+
+    # merge cells into zones: same tag kind+thickness and touching -> one zone
+    ids = [int(i) for i in np.unique(full[y0:y1, x0:x1]) if i]
+    fsub, hsub = full[y0:y1, x0:x1].ravel(), hatch_px[y0:y1, x0:x1].ravel()
+    nlab = int(fsub.max()) + 1
+    cnt = np.bincount(fsub, minlength=nlab)
+    hcnt = np.bincount(fsub, weights=hsub.astype(np.float64), minlength=nlab)
+    areas = {i: float(cnt[i]) * px_m2 for i in ids}
+    hatch_frac = {i: float(hcnt[i]) / max(1.0, float(cnt[i])) for i in ids}
+    zones: list[Zone] = []
+    total_area = float(sum(areas.values())) or 1.0
+    for cid in ids:
+        ts = cell_tags.get(cid, [])
+        txt = cell_words.get(cid, "")
+        reason = ""
+        if ts and dflt and areas[cid] >= 0.35 * total_area and not any(x["kind"] == "rc" for x in ts):
+            # a local callout sitting in the main slab: the main slab keeps the title's thickness
+            thk, tag, kind = dflt, " / ".join(sorted({x["text"] for x in ts})), "callout"
+            reason = f"Local tag ({tag}) inside the main slab - kept at {dflt} as the title says"
+        elif ts:
+            t = sorted(ts, key=lambda t: t["kind"] != "rc")[0]
+            thk, tag = t["t"], " / ".join(sorted({x["text"] for x in ts}))
+            kind = {"rc": "rc", "min": "min"}.get(t["kind"], "tagged")
+        else:
+            thk, tag, kind = dflt, "", "default"
+        include = True
+        if kind == "rc":
+            include, reason = False, "RC zone - kept outside the PT totals"
+        for word, why in EXCLUDE_WORDS.items():
+            if word in txt:
+                include, reason, kind = False, why, "excluded"
+        if _DEBUG: print("cell", cid, round(float(areas[cid]),1), thk, kind, round(float(hatch_frac.get(cid,0)),3))
+        if hatch_frac.get(cid, 0) > 0.02 and kind in ("default", "min", "tagged"):
+            include, reason, kind = False, "Cross-hatched (by others / existing)", "excluded"
+        if kind == "min":
+            reason = f"Minimum-thickness tag ({tag}) - counted in the main slab unless you change it"
+        if kind == "callout" and not include:
+            pass
+        if kind == "tagged" and thk == dflt:
+            kind = "default"
+        zones.append(Zone(id=cid, area_m2=round(float(areas[cid]), 2), thickness=thk, tag=tag, kind=kind,
+                          include=include, reason=reason, cells=[cid]))
+    # combine all default zones into one; keep tagged/excluded zones separate (but merge same-tag neighbours)
+    merged: list[Zone] = []
+    for z in zones:
+        same = next((y for y in merged if y.kind == z.kind and y.thickness == z.thickness and y.include == z.include
+                     and (z.kind in ("default",) or y.tag == z.tag) and y.reason == z.reason), None)
+        if same and (z.kind == "default" or z.kind in ("excluded", "rc")):
+            same.area_m2 = round(same.area_m2 + z.area_m2, 2)
+            same.cells += z.cells
+            continue
+        merged.append(Zone(id=0, area_m2=z.area_m2, thickness=z.thickness, tag=z.tag, kind=z.kind,
+                           include=z.include, reason=z.reason, cells=list(z.cells)))
+    merged = [z for z in merged if z.area_m2 >= 0.5]
+    for i, z in enumerate(merged):
+        z.id = i + 1
+
+    # 3. edge reo estimate: outline + openings perimeter of the included concrete
+    inc = m.copy()
+    excl_ids = [c for z0 in merged if not z0.include for c in z0.cells]
+    if excl_ids:
+        inc &= ~np.isin(full, excl_ids)
+    # perimeter on a 1/2 grid: traced rings (outer + openings), smoothed
+    half = inc[::2, ::2]
+    edge = sum(_ring_length(r) for r in _rings(half, min_px=8, tol=1.0)) * 2 * mpp / S
+
+    pb = (mb[0].start / S, mb[1].start / S, mb[0].stop / S, mb[1].stop / S)
+    plan_box = fitz.Rect(pb[1] - 20, pb[0] - 20, pb[3] + 20, pb[2] + 20)
+    runs = fold_runs(pg, drawings, mpp, plan_box) + joint_runs(pg, drawings, mpp, plan_box)
+    zone_at = {}
+    for t in tags:
+        yy, xx = int(t["y"] * S), int(t["x"] * S)
+        if 0 <= yy < H and 0 <= xx < W and full[yy, xx]:
+            zone_at[(round(t["x"]), round(t["y"]))] = float(areas.get(int(full[yy, xx]), 0.0))
+    beams = beam_candidates(pg, zone_at, [t for t in tags if plan_box.contains(fitz.Point(t["x"], t["y"]))],
+                            words, mpp, dflt)
+    cols = [c for c in column_tags(pg, drawings)
+            if 0 <= int(c["y"] * S) < H and 0 <= int(c["x"] * S) < W]
+    res = SheetMeasure(ok=True, scale=n, default_thk=dflt, zones=merged, openings_m2=round(openings, 2),
+                       columns=cols, walls=wall_candidates(pg, drawings, mpp), edge_m=round(edge, 2),
+                       concrete_colour=concrete, runs=runs, beams=beams, sheet_info=title_block(pg), uno=uno)
+    if not dflt:
+        res.notes.append("No slab UNO found on the sheet (e.g. '250 POST TENSIONED SLAB UNO') - untagged areas have no thickness")
+    if overlay_path:
+        try:
+            _overlay(pg, full, merged, cols, overlay_path)
+            res.overlay_png = overlay_path
+            _geometry.runs = runs + beams
+            _geometry(pg, full, merged, cols, n, overlay_path)
+        except Exception as exc:  # overlay is a convenience only
+            res.notes.append(f"overlay not drawn: {exc}")
+    return res
+
+
+def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
+    """Zone outlines + column marks in page-view points, plus a clean (markup-free) page
+    image, for the interactive drawing viewer."""
+    import json
+    from pathlib import Path
+    base = Path(overlay_path)
+    clean = base.with_name(base.stem.replace("_measured", "") + "_clean.png")
+    pg.get_pixmap(dpi=dpi, annots=False).save(str(clean))
+    M = pg.rotation_matrix
+    step = 4                                   # work on a 1/4 grid: ~0.75 px per point
+    small = full[::step, ::step]
+    k = step / S                               # small-grid px -> points
+    order = sorted(zones, key=lambda z: -z.area_m2)
+    letters = {z.id: _letter(i) for i, z in enumerate(order)}
+    mpp = PT_M * scale
+    grids = _grid_bubbles(pg, M)
+    out = []
+    for z in zones:
+        mask = np.isin(small, z.cells)
+        if not mask.any():
+            continue
+        polys = []
+        for ring in _rings(mask, min_px=20, tol=1.2):
+            pts = []
+            for y, x in ring:
+                p = fitz.Point((x + 0.5) * k, (y + 0.5) * k) * M
+                pts.append([round(p.x, 1), round(p.y, 1)])
+            polys.append(pts)
+        dist = ndi.distance_transform_edt(mask)
+        yy, xx = np.unravel_index(int(np.argmax(dist)), dist.shape)
+        lp = fitz.Point(xx * k, yy * k) * M
+        # calculation shown to the reviewer: gross outline - openings inside it = net
+        px_m = k * mpp
+        holes = ndi.binary_fill_holes(mask) & ~mask & (small == 0)
+        hl, hn = ndi.label(holes)
+        hs = np.bincount(hl.ravel())[1:] if hn else np.array([])
+        openings = [round(float(a) * px_m * px_m, 2) for a in hs if a * px_m * px_m >= 0.3]
+        # each deduction gets a stable trace ID (A-D1, A-D2 ...) and its own outline
+        deds = []
+        for j, (hsl, a) in enumerate(zip(ndi.find_objects(hl) if hn else [], hs), start=1):
+            if a * px_m * px_m < 0.3:
+                continue
+            hsub = hl[hsl] == j
+            ring = _simplify(_trace(hsub), 1.0)
+            if len(ring) < 3:
+                continue
+            pts = [[round(q.x, 1), round(q.y, 1)] for q in
+                   (fitz.Point((x + hsl[1].start + 0.5) * k, (y + hsl[0].start + 0.5) * k) * M for y, x in ring)]
+            cy_, cx_ = ndi.center_of_mass(hsub)
+            c = fitz.Point((cx_ + hsl[1].start) * k, (cy_ + hsl[0].start) * k) * M
+            deds.append({"area_m2": round(float(a) * px_m * px_m, 2), "perimeter_m": round(_ring_length(ring) * px_m, 2),
+                         "ring": pts, "centre": [round(c.x, 1), round(c.y, 1)]})
+        deds.sort(key=lambda d_: -d_["area_m2"])
+        ys_, xs_ = np.nonzero(mask)
+        env = [round((xs_.max() - xs_.min() + 1) * px_m, 2), round((ys_.max() - ys_.min() + 1) * px_m, 2)]
+        cpt = fitz.Point(((xs_.min() + xs_.max()) / 2) * k, ((ys_.min() + ys_.max()) / 2) * k) * M
+        out.append({"zone": z.id, "mark": letters[z.id], "kind": z.kind, "thickness": z.thickness, "tag": z.tag,
+                    "area_m2": z.area_m2, "include": z.include, "reason": z.reason,
+                    "deductions_m2": round(sum(openings), 2), "openings": len(openings),
+                    "gross_m2": round(z.area_m2 + sum(openings), 2), "envelope_m": env,
+                    "location": _grid_location(grids, cpt.x, cpt.y),
+                    "label": [round(lp.x, 1), round(lp.y, 1)], "polys": polys,
+                    "deductions": deds})
+    for z_ in out:                                  # IDs follow the zone mark once marks are known
+        for n_, d_ in enumerate(z_["deductions"], start=1):
+            d_["id"] = f"{z_['mark']}-D{n_}"
+    colmarks = []
+    for c in cols:
+        p = fitz.Point(c["x"], c["y"]) * M
+        colmarks.append({"label": c["label"], "kind": c["kind"], "x": round(p.x, 1), "y": round(p.y, 1)})
+    runs = []
+    for i, r in enumerate(getattr(_geometry, "runs", [])):
+        pts = None
+        if r.get("line"):
+            a, b = (fitz.Point(*r["line"][0]) * M, fitz.Point(*r["line"][1]) * M)
+            pts = [[round(a.x, 1), round(a.y, 1)], [round(b.x, 1), round(b.y, 1)]]
+        many = []
+        for (p0, p1) in r.get("lines") or []:
+            a, b = fitz.Point(*p0) * M, fitz.Point(*p1) * M
+            many.append([[round(a.x, 1), round(a.y, 1)], [round(b.x, 1), round(b.y, 1)]])
+        if many and pts is None:
+            pts = many[0]
+        lp = fitz.Point(*r["label"]) * M
+        runs.append({"kind": r["kind"], "size": r["size"], "length_m": r["length_m"], "line": pts, "lines": many,
+                     "method": r.get("method", ""),
+                     "label": [round(lp.x, 1), round(lp.y, 1)], "found": r["found"], "idx": i})
+    geo = {"width": pg.rect.width, "height": pg.rect.height, "scale": scale, "image": clean.name,
+           "zones": out, "columns": colmarks, "runs": runs}
+    base.with_suffix(".json").write_text(json.dumps(geo))
+
+
+def _grid_bubbles(pg, M) -> dict:
+    """Grid line labels (a letter or number in a circle) in page-view coordinates:
+    letters mark vertical grid lines (x), numbers horizontal ones (y). Grid bubbles sit in one
+    row (letters) or one column (numbers) along the plan edge - column tags inside the plan don't."""
+    words = pg.get_text("words")
+    rings = []
+    for p in pg.get_drawings():
+        for it in p["items"]:
+            if it[0] == "c":
+                rings.append((it[1].x, it[1].y))
+    letters, numbers = [], []
+    for w in words:
+        t = w[4]
+        if not re.fullmatch(r"[A-Z]|\d{1,2}", t):
+            continue
+        cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+        if not any(6 < math.hypot(rx - cx, ry - cy) < 18 for rx, ry in rings):
+            continue
+        v = fitz.Point(cx, cy) * M
+        (letters if t.isalpha() else numbers).append((t, v.x, v.y))
+
+    def aligned(items, along):          # along = index of the shared coordinate (2: same y, 1: same x)
+        if len(items) < 3:
+            return {}
+        best = max(items, key=lambda it: sum(1 for o in items if abs(o[along] - it[along]) < 4))
+        row = [it for it in items if abs(it[along] - best[along]) < 4]
+        if len(row) < 3:
+            return {}
+        other = 1 if along == 2 else 2
+        return {it[0]: it[other] for it in row}
+    return {"x": aligned(letters, 2), "y": aligned(numbers, 1)}
+
+
+def _grid_location(grids, x, y) -> str:
+    def between(axis, v):
+        pts = sorted(grids.get(axis, {}).items(), key=lambda kv: kv[1])
+        if len(pts) < 2:
+            return ""
+        for (a, pa), (b, pb) in zip(pts, pts[1:]):
+            if pa <= v <= pb:
+                lo, hi = sorted((a, b), key=lambda t: (len(t), t))
+                return f"{lo}–{hi}"
+        near = min(pts, key=lambda kv: abs(kv[1] - v))
+        return f"near {near[0]}"
+    gx, gy = between("x", x), between("y", y)
+    if not gx and not gy:
+        return ""
+    return "grid " + " / ".join(p for p in (gx, gy) if p)
+
+
+def _letter(i: int) -> str:
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+ZCOL = {"default": (60, 170, 90), "callout": (120, 170, 60), "tagged": (220, 90, 70), "min": (230, 160, 40), "rc": (190, 190, 40),
+        "excluded": (150, 150, 150)}
+
+
+def _overlay(pg, full, zones, cols, path, dpi=50):
+    """Clean page (no markups) with the engine's zones and column marks on top."""
+    pix = pg.get_pixmap(dpi=dpi, annots=False)
+    base = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    sc = dpi / 72 / S
+    small = full[::max(1, int(1 / sc)), ::max(1, int(1 / sc))]
+    rgb = np.zeros(small.shape + (4,), np.uint8)
+    for z in zones:
+        col = ZCOL.get(z.kind if z.include else "excluded", (120, 120, 120))
+        rgb[np.isin(small, z.cells)] = (*col, 110)
+    layer = Image.fromarray(rgb, "RGBA")
+    rot = pg.rotation
+    if rot:
+        layer = layer.rotate(-rot, expand=True)
+    layer = layer.resize(base.size)
+    out = Image.alpha_composite(base.convert("RGBA"), layer)
+    d = ImageDraw.Draw(out)
+    M = pg.rotation_matrix
+    k = dpi / 72
+    for c in cols:
+        p = fitz.Point(c["x"], c["y"]) * M
+        col = {"column": (20, 90, 200), "transfer": (140, 40, 180), "under": (150, 150, 150)}.get(c["kind"], (0, 0, 0))
+        d.ellipse([p.x * k - 6, p.y * k - 6, p.x * k + 6, p.y * k + 6], outline=col, width=3)
+    out.convert("RGB").save(path)

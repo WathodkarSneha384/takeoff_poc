@@ -1,0 +1,4 @@
+Copy everything in this folder over your takeoff-ai folder (D:\Work_Per\Technovaite.com\POC_pro\takeoff-ai\takeoff-ai),
+replacing files when Windows asks. Your .env and data folder are not in this package and are not touched.
+index.html already carries your CES_Demo title/brand and upload hint.
+Then: close the server window, run start.bat, open CES_Demo -> step 2 -> "Re-read all drawings".
