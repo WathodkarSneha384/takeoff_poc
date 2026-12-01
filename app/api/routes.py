@@ -827,6 +827,25 @@ def sheet_crop(sid: int, x: float, y: float, r: float = 45, s: Session = DB):
     return Response(out.getvalue(), media_type="image/png")
 
 
+@router.get("/sheets/{sid}/section")
+def sheet_section(sid: int, mark: str, s: Session = DB):
+    """A crop of one section view (e.g. GR.3) on a sections sheet - the preview behind a plan callout."""
+    from fastapi.responses import Response
+
+    from app.extract.sections import section_png
+    sh = _get(s, Sheet, sid)
+    d = s.get(Drawing, sh.drawing_id)
+    if not d or not Path(d.stored_path).exists():
+        raise HTTPException(404, "Drawing file not found")
+    try:
+        got = section_png(d.stored_path, sh.page_index, mark.strip().upper())
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"Could not read the section sheet: {e}")
+    if not got:
+        raise HTTPException(404, f"Section {mark} not found on this sheet")
+    return Response(got[0], media_type="image/png", headers={"Cache-Control": "max-age=86400"})
+
+
 def _nearby_text(s: Session, sh: Sheet, x: float, y: float, r: float = 60) -> str:
     """Words on the PDF within r points of a mark (in the rotated sheet coordinates the viewer uses)."""
     import fitz

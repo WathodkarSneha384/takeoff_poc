@@ -639,7 +639,7 @@ function drawPlanSel() {
   document.querySelectorAll("#pv-svg path.z.sel").forEach((p) => p.classList.remove("sel"));
   const z = PV.data.zones.find((x) => x.mark === PV.sel);
   if (!z) return;
-  document.querySelectorAll("#pv-svg path.z").forEach((p) => { if (p.querySelector("title")?.textContent.startsWith(z.mark + " ")) p.classList.add("sel"); });
+  document.querySelectorAll("#pv-svg path.z").forEach((p) => { if (p.dataset.mark === z.mark) p.classList.add("sel"); });
 }
 function pvFitZones(zs) {
   const pts = zs.flatMap((z) => z.polys.flat());
@@ -654,6 +654,7 @@ function pvFitZones(zs) {
 }
 function inTab(z) { return (PV.tab === "All" || PV.tab === z.row) && inPour(z); }
 window.drawPlan = () => {
+  if (window.tipHide) tipHide();
   const d = PV.data;
   if (!d) return;
   const svg = $("#pv-svg");
@@ -668,12 +669,12 @@ window.drawPlan = () => {
     const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || PV.tab === "References" || !inTab(z);
     const path = z.polys.map((p) => "M" + p.map((q) => q.join(",")).join("L") + "Z").join("");
     if (rowFocus && dim) {        // other rows: just a faint outline so the selected row stands out
-      h += `<path class="z faint" d="${path}" fill-rule="evenodd" onclick="pvSelect('${z.mark}')"><title>${z.mark} ${esc(z.row)} ${fmt(z.area_m2)} m²</title></path>`;
+      h += `<path class="z faint" d="${path}" fill-rule="evenodd" onclick="pvSelect('${z.mark}')" data-mark="${z.mark}" onmouseenter="tipShow(evt,'zone','${z.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></path>`;
       continue;
     }
     h += `<path class="z ${dim ? "dim" : ""} ${rowFocus ? "focus" : ""} ${PV.sel === z.mark ? "sel" : ""}" d="${path}" fill-rule="evenodd"
       fill="${z.include ? col : "url(#hatch)"}" stroke="${rowFocus ? "#19d3b0" : col}" onclick="pvSelect('${z.mark}')"
-      onmouseenter="pvHover('${z.mark}')"><title>${z.mark} ${esc(z.row)} ${fmt(z.area_m2)} m²</title></path>`;
+      data-mark="${z.mark}" onmouseenter="pvHover('${z.mark}');tipShow(evt,'zone','${z.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></path>`;
   }
   for (const z of d.zones) {
     if (iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || !inTab(z)) continue;
@@ -689,25 +690,28 @@ window.drawPlan = () => {
     const t = `${dd.id} −${fmt(dd.area_m2)} m²`, w = t.length * 7 + 10;
     h += `<g class="tag dedtag" onclick="pvSelDed('${dd.id}')" style="cursor:pointer"><rect x="${dd.centre[0] - w / 2}" y="${dd.centre[1] - 10}" width="${w}" height="20" fill="${on ? "#b91c1c" : "#dc2626"}" stroke="#fff"/><text x="${dd.centre[0]}" y="${dd.centre[1] + 5}" text-anchor="middle">${esc(t)}</text></g>`;
   }
-  const misc = PV.tab === "Miscellaneous" && !iso;
+  const misc = (PV.tab === "Miscellaneous" || (PV.tab === "References" && PV.ref.pointers && refShowsRuns())) && !iso;
   for (const r of d.runs || []) {
     if ((!misc && PV.sel !== r.mark) || !inPour(r)) continue;
+    if (PV.tab === "References" && PV.ref.cat && PV.ref.cat !== RUN_CAT[r.kind]) continue;
     const col = r.kind === "fold" ? "#e0683f" : r.kind === "cj" ? "#1f9aa8" : "#8a56c8";
     for (const ln of (r.lines && r.lines.length ? r.lines : r.line ? [r.line] : []))
-      h += `<line x1="${ln[0][0]}" y1="${ln[0][1]}" x2="${ln[1][0]}" y2="${ln[1][1]}" stroke="${col}" stroke-width="${PV.sel === r.mark ? 9 : 6}" stroke-opacity="${r.include ? 0.85 : 0.3}" stroke-linecap="round" style="cursor:pointer" onclick="pvSelectRun('${r.mark}')"><title>${esc(runName(r))}</title></line>`;
+      h += `<line x1="${ln[0][0]}" y1="${ln[0][1]}" x2="${ln[1][0]}" y2="${ln[1][1]}" stroke="${col}" stroke-width="${PV.sel === r.mark ? 9 : 6}" stroke-opacity="${r.include ? 0.85 : 0.3}" stroke-linecap="round" style="cursor:pointer" onclick="pvRunClick('${r.mark}')" onmouseenter="tipShow(evt,'run','${r.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></line>`;
     const t = `${r.mark} ${r.kind === "fold" ? "F" + r.size : r.kind === "cj" ? "CJ" : r.size} ${fmt(r.length_m)} m`, w = t.length * 7.2 + 12;
     const lx = r.label[0] + 14, ly = r.label[1] - 16;
-    h += `<g class="tag" onclick="pvSelectRun('${r.mark}')" style="cursor:pointer"><rect x="${lx}" y="${ly - 11}" width="${w}" height="22" fill="${r.include ? col : "#6b7280"}" stroke="#fff"/><text x="${lx + w / 2}" y="${ly + 5}" text-anchor="middle">${esc(t)}</text></g>`;
+    h += `<g class="tag" onclick="pvRunClick('${r.mark}')" style="cursor:pointer" onmouseenter="tipShow(evt,'run','${r.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"><rect x="${lx}" y="${ly - 11}" width="${w}" height="22" fill="${r.include ? col : "#6b7280"}" stroke="#fff"/><text x="${lx + w / 2}" y="${ly + 5}" text-anchor="middle">${esc(t)}</text></g>`;
   }
-  if (showCols && !iso) for (const c of d.columns) {
+  const refCols = PV.tab === "References" && PV.ref.pointers && (!PV.ref.cat || PV.ref.cat === "CAT-COLUMN" || PV.ref.cat === "CAT-STEEL");
+  if ((showCols || refCols) && !iso) for (const c of d.columns) {
     const col = c.kind === "transfer" ? "#8a2be2" : c.kind === "under" ? "#9aa0a6" : "#1f5fbf";
-    h += `<circle class="col" cx="${c.x}" cy="${c.y}" r="${PV.selCol === c.label ? 16 : 12}" stroke="${col}" ${c.kind === "under" ? 'stroke-dasharray="4 3"' : ""}><title>${esc(c.label)} ${c.kind}</title></circle>`;
+    h += `<circle class="col" cx="${c.x}" cy="${c.y}" r="${PV.selCol === c.label ? 16 : 12}" stroke="${col}" ${c.kind === "under" ? 'stroke-dasharray="4 3"' : ""} style="cursor:pointer" onmouseenter="tipShow(evt,'col','${c.label}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></circle>`;
   }
   if (PV.tab === "References" && PV.ref.pointers) for (const o of refFiltered()) {
+    if (o.run) { if (PV.ref.sel === o.id) h += `<rect x="${o.r[0] - 8}" y="${o.r[1] - 8}" width="${o.r[2] - o.r[0] + 16}" height="${o.r[3] - o.r[1] + 16}" rx="3" fill="none" stroke="#e07b06" stroke-width="4"/>`; continue; }
     const [x0, y0, x1, y1] = o.r, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, on = PV.ref.sel === o.id;
     const cand = o.parent === "UNCLASSIFIED" || o.status !== "Observed" || (o.review || "").startsWith("Needs review");
     if (on) h += `<rect x="${x0 - 4}" y="${y0 - 4}" width="${x1 - x0 + 8}" height="${y1 - y0 + 8}" rx="3" fill="none" stroke="#e07b06" stroke-width="4"/>`;
-    h += `<circle class="refpt ${cand ? "cand" : ""} ${on ? "on" : ""}" cx="${cx}" cy="${cy}" r="${on ? 9 : 6}" onclick="pvRef('${o.id}')"><title>${esc(o.id)} · ${esc(o.label)}</title></circle>`;
+    h += `<circle class="refpt ${cand ? "cand" : ""} ${on ? "on" : ""}" cx="${cx}" cy="${cy}" r="${on ? 9 : 6}" onclick="pvRef('${o.id}')" onmouseenter="tipShow(evt,'ref','${o.id}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></circle>`;
   }
   const heldTab = PV.tab === "Held zones";
   for (const hz of d.held || []) {
@@ -715,11 +719,11 @@ window.drawPlan = () => {
     if (!(heldTab || on) || (PV.selHeld && !on && PV.isoHeld)) continue;
     const [x0, y0, x1, y1] = hz.rect || [hz.point[0] - 12, hz.point[1] - 12, hz.point[0] + 12, hz.point[1] + 12];
     const col = !hz.open ? "#6b7280" : hz.kind === "stair" ? "#7c3aed" : "#e07b06";
-    h += `<g class="held ${on ? "on" : ""}" style="cursor:pointer" onclick="pvSelectHeld('${hz.id}')">
+    h += `<g class="held ${on ? "on" : ""}" style="cursor:pointer" onclick="pvSelectHeld('${hz.id}')" onmouseenter="tipShow(evt,'held','${hz.id}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()">
       <rect x="${Math.min(x0, x1) - 3}" y="${Math.min(y0, y1) - 3}" width="${Math.abs(x1 - x0) + 6}" height="${Math.abs(y1 - y0) + 6}" rx="4"
         fill="${col}" fill-opacity="${on ? .22 : .1}" stroke="${col}" stroke-width="${on ? 4 : 2.5}" stroke-dasharray="7 4"/>
       <text x="${Math.min(x0, x1)}" y="${Math.min(y0, y1) - 7}" font-size="12" font-weight="700" fill="${col}">${esc(hz.kind === "stair" ? hz.label || "Stair" : "Profile " + hz.label)}${hz.open ? " · held" : ""}</text>
-      <title>${esc(hz.subtype)} - ${hz.open ? "held for review, no quantity" : esc(hz.decision)}</title></g>`;
+</g>`;
   }
   for (const m of PV.symbols || []) {
     const col = SYM[m.status]?.[1] || "#d97706", sel = PV.selSym === m.id, r = sel ? 15 : 11;
@@ -1689,13 +1693,33 @@ const CAT_NAMES = { "CAT-SCOPE": "Scope", "CAT-SLAB": "Slab", "CAT-THICK": "Thic
   "CAT-STEP": "Step", "CAT-FOLD": "Fold", "CAT-COLUMN": "Column", "CAT-BEAM": "Beam", "CAT-STEEL": "Steelwork", "CAT-OPEN": "Opening",
   "CAT-STAIR": "Stair", "CAT-GRID": "Grid", "CAT-DETAIL": "Detail", SUPPORTING: "Supporting evidence", UNCLASSIFIED: "Unclassified" };
 PV.ref = { cat: "", q: "", sub: "", area: "", pointers: true, sel: null };
+const RUN_CAT = { fold: "CAT-FOLD", cj: "CAT-JOINT", beam: "CAT-BEAM" };
+const refShowsRuns = () => !PV.ref.cat || Object.values(RUN_CAT).includes(PV.ref.cat);
+function runBox(r) {
+  const pts = (r.lines && r.lines.length ? r.lines : r.line ? [r.line] : []).flat();
+  if (!pts.length) return [r.label[0] - 8, r.label[1] - 8, r.label[0] + 8, r.label[1] + 8];
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+// The drawing inventory plus the measured runs (folds, joints, beams) from Miscellaneous, so every
+// kind of mark can be found and inspected in one place.
+function refAll() {
+  const d = PV.data;
+  const runs = (d.runs || []).map((r) => ({ id: "RUN-" + r.mark, run: r.mark, label: `${runName(r)} · ${r.mark}`, parent: RUN_CAT[r.kind] || "CAT-FOLD",
+    subtype: r.kind === "fold" ? "Measured fold run" : r.kind === "cj" ? "Measured construction joint" : "Measured beam run",
+    meaning: `${runName(r)} measured along the drawing: ${fmt(r.length_m)} m${r.pour ? `, pour ${r.pour}` : ""}. ${r.include ? "Counted" : "Not counted"} in the take-off.`,
+    basis: `Measured from the linework (${r.method || "edge"}).`, role: "Quantity", status: r.found ? "Observed" : "Candidate",
+    reference: r.size ? `Size ${r.size}` : "", correlation: "Measured run in Miscellaneous", review: r.decided ? "Decided" : "Needs review; not approved",
+    r: runBox(r), view: "Plan" }));
+  return [...(d.observations || []), ...runs];
+}
 function refFiltered() {
   const R = PV.ref, q = R.q.trim().toLowerCase();
-  return (PV.data.observations || []).filter((o) => (!R.cat || o.parent === R.cat) && (!R.sub || o.subtype === R.sub) && (!R.area || o.view === R.area)
+  return refAll().filter((o) => (!R.cat || o.parent === R.cat) && (!R.sub || o.subtype === R.sub) && (!R.area || o.view === R.area)
     && (!q || [o.id, o.label, o.cat, o.subtype, o.meaning, o.reference, CAT_NAMES[o.parent]].join(" ").toLowerCase().includes(q)));
 }
 function renderRefStats() {
-  const all = PV.data.observations || [], R = PV.ref;
+  const all = refAll(), R = PV.ref;
   const cnt = {}; all.forEach((o) => { cnt[o.parent] = (cnt[o.parent] || 0) + 1; });
   const subs = [...new Set(all.filter((o) => !R.cat || o.parent === R.cat).map((o) => o.subtype))].sort();
   const areas = [...new Set(all.map((o) => o.view))];
@@ -1712,15 +1736,15 @@ function renderRefStats() {
 }
 window.pvRefCat = (k) => { PV.ref.cat = PV.ref.cat === k ? "" : k; PV.ref.sub = ""; pvRefRefresh(); };
 window.pvRefRefresh = () => { const f = document.activeElement?.id; renderRefStats(); drawPlan(); renderPlanDetail(); if (f === "ref-q") { const i = $("#ref-q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); } };
-window.pvRef = (id) => { PV.ref.sel = id; const o = (PV.data.observations || []).find((x) => x.id === id); drawPlan(); renderPlanDetail(); if (o) pvCentre([(o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2]); };
+window.pvRef = (id) => { PV.ref.sel = id; const o = refAll().find((x) => x.id === id); drawPlan(); renderPlanDetail(); if (o) pvCentre([(o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2]); };
 window.pvRefFind = (subtype) => {
-  const o = (PV.data.observations || []).find((x) => x.subtype === subtype);
+  const o = refAll().find((x) => x.subtype === subtype);
   if (!o) return toast(`Not found on this sheet`, true);
   PV.ref.cat = ""; PV.ref.sub = ""; PV.ref.q = ""; PV.tab = "References"; PV.ref.sel = o.id; renderPlanChrome(); drawPlan();
   pvCentre([(o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2]);
 };
 function refPanel() {
-  const list = refFiltered(), o = (PV.data.observations || []).find((x) => x.id === PV.ref.sel);
+  const list = refFiltered(), o = refAll().find((x) => x.id === PV.ref.sel);
   const rows = list.slice(0, 400).map((x) => `<button class="refrow ${PV.ref.sel === x.id ? "on" : ""}" onclick="pvRef('${x.id}')"><b>${esc(x.id)}</b> ${esc(x.label)}<span>${esc(CAT_NAMES[x.parent] || x.parent)} · ${esc(x.subtype)}</span></button>`).join("");
   const insp = o ? `<div class="eyebrow">${esc(o.parent)} › ${esc(o.subtype)}</div><h3>${esc(o.label)}</h3>
     <p>${esc(o.meaning)}</p>
@@ -1730,6 +1754,8 @@ function refPanel() {
       <tr><td>Status</td><td><span class="pill ${o.status === "Observed" ? "ok" : "warn"}">${esc(o.status)}</span></td></tr>
       <tr><td>Reference</td><td>${esc(o.reference)}</td></tr><tr><td>Link</td><td>${esc(o.correlation)}</td></tr>
       <tr><td>Review</td><td>${esc(o.review)}</td></tr><tr><td>Area</td><td>${esc(o.view)}</td></tr></tbody></table>
+    ${o.section && o.section.sheet_id ? `<img class="secprev" src="${secUrl(o)}" alt="Section ${esc(o.section.mark)}" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')" onerror="this.remove()">` : ""}
+    ${o.run ? `<button class="primary" onclick="pvSelectRun('${o.run}')">Open in Miscellaneous</button>` : ""}
     ${o.section ? (o.section.sheet_id ? `<button class="primary" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')">Open section sheet ${esc(o.section.sheet)}</button>`
       : `<p class="hint">Sheet ${esc(o.section.sheet)} isn't in this upload - add it to see the section.</p>`) : ""}
     ${o.zone ? `<button onclick="PV.tab='All';pvSelect('${esc(o.zone)}', false)">Open slab zone ${esc(o.zone)}</button>` : ""}
@@ -1761,3 +1787,56 @@ function polyMethod(z, d) {
     : `<b>Polygon:</b> ${polys.length} ring${polys.length > 1 ? "s" : ""}, ${nv} traced vertices; area by the shoelace formula on the traced outline (bounding box ${fmt(w, 2)} × ${fmt(h, 2)} m)`}
     · scale 1:${d.scale}. Gross ${fmt(z.gross_m2 ?? z.area_m2, 2)} m² − deductions ${fmt((z.gross_m2 ?? z.area_m2) - z.area_m2, 2)} m² = net ${fmt(z.area_m2, 2)} m².</div>`;
 }
+
+// ---- hover cards: what a mark is, without clicking (and the section view itself for callouts)
+const secUrl = (o) => `/api/sheets/${o.section.sheet_id}/section?mark=${encodeURIComponent(o.section.mark)}`;
+window.pvRunClick = (mark) => PV.tab === "References" ? pvRef("RUN-" + mark) : pvSelectRun(mark);
+function tipEl() {
+  let t = $("#pvtip");
+  if (!t) { t = document.createElement("div"); t.id = "pvtip"; t.className = "pvtip"; document.body.append(t); }
+  return t;
+}
+function tipHtml(kind, key) {
+  const d = PV.data, row = (a, b) => b !== undefined && b !== "" && b !== null ? `<tr><td>${a}</td><td>${b}</td></tr>` : "";
+  if (kind === "ref") {
+    const o = refAll().find((x) => x.id === key); if (!o) return "";
+    return `<div class="eyebrow">${esc(CAT_NAMES[o.parent] || o.parent)} › ${esc(o.subtype)}</div><b>${esc(o.id)} · ${esc(o.label)}</b>
+      <p>${esc(o.meaning || "")}</p><table>${row("Status", esc(o.status))}${row("Reference", esc(o.reference))}${row("Area", esc(o.view))}</table>
+      ${o.section ? (o.section.sheet_id ? `<div class="tipsec"><img src="${secUrl(o)}" alt="" onload="tipMove()" onerror="this.parentNode.innerHTML='Section view not located on sheet ${esc(o.section.sheet)}'"></div><div class="small">Section ${esc(o.section.mark)} · sheet ${esc(o.section.sheet)} - click to open</div>`
+        : `<div class="small">Sheet ${esc(o.section.sheet)} isn't in this upload.</div>`) : ""}`;
+  }
+  if (kind === "run") {
+    const r = (d.runs || []).find((x) => x.mark === key); if (!r) return "";
+    return `<div class="eyebrow">Miscellaneous › ${esc(r.kind === "fold" ? "Fold" : r.kind === "cj" ? "Construction joint" : "Beam")}</div><b>${esc(r.mark)} · ${esc(runName(r))}</b>
+      <table>${row("Length", fmt(r.length_m) + " m")}${row("Pour", r.pour)}${row("Method", esc(r.method))}${row("In take-off", r.include ? "Yes" : "No")}${row("Review", r.decided ? "Decided" : esc(r.status))}</table>`;
+  }
+  if (kind === "col") {
+    const c = (d.columns || []).find((x) => x.label === key); if (!c) return "";
+    const kn = { column: "Concrete column", transfer: "Transfer column (over only)", under: "Column under only", steel: "Steel column" }[c.kind] || c.kind;
+    return `<div class="eyebrow">Column › ${esc(kn)}</div><b>${esc(c.label)}</b><p>${c.kind === "under" ? "Shown dashed: the column is below this level and is not counted here." : "Counted in this level's column schedule."}</p>`;
+  }
+  if (kind === "zone") {
+    const z = (d.zones || []).find((x) => x.mark === key); if (!z) return "";
+    return `<div class="eyebrow">Slab › ${esc(z.row)}</div><b>Zone ${esc(z.mark)} · ${esc(z.thickness || "")} mm</b>
+      <table>${row("Net area", fmt(z.area_m2) + " m²")}${row("Gross", fmt(z.gross_m2) + " m²")}${row("Deductions", z.openings ? `${z.openings} · ${fmt(z.deductions_m2)} m²` : "")}${row("Location", esc(z.location))}${row("In take-off", z.include ? "Yes" : "No - " + esc(z.reason))}</table>`;
+  }
+  if (kind === "held") {
+    const hz = (d.held || []).find((x) => x.id === key); if (!hz) return "";
+    return `<div class="eyebrow">Held zone › ${esc(hz.subtype)}</div><b>${esc(hz.label || hz.id)}</b><p>${esc(hz.why || "")}</p>
+      <div class="small">${hz.open ? "Held for review - changes no quantity" : esc(hz.decision || "")}</div>`;
+  }
+  return "";
+}
+window.tipShow = (ev, kind, key) => {
+  const h = tipHtml(kind, key), t = tipEl();
+  if (!h) return tipHide();
+  t.innerHTML = h; t.style.display = "block"; tipMove(ev);
+};
+window.tipMove = (ev) => {
+  const t = $("#pvtip"); if (!t || t.style.display !== "block") return;
+  if (ev) { window._tipX = ev.clientX; window._tipY = ev.clientY; }
+  const x = window._tipX || 0, y = window._tipY || 0, w = t.offsetWidth, hh = t.offsetHeight;
+  t.style.left = Math.max(8, x + 18 + w > innerWidth ? x - w - 18 : x + 18) + "px";
+  t.style.top = Math.max(8, Math.min(innerHeight - hh - 8, y + 14)) + "px";
+};
+window.tipHide = () => { const t = $("#pvtip"); if (t) t.style.display = "none"; };
