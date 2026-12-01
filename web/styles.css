@@ -396,3 +396,16 @@ dialog.secdlg img { width: 100%; display: block; }
 .pvtip .tipsec { margin-top: 8px; border: 1px solid #eee; border-radius: 6px; background: #fff; min-height: 60px; font-size: 12px; color: #6b7280; }
 .pvtip .tipsec img { display: block; width: 100%; max-height: 300px; object-fit: contain; }
 img.secprev { display: block; width: 100%; max-height: 320px; object-fit: contain; border: 1px solid #e6dccb; border-radius: 8px; margin: 8px 0; cursor: zoom-in; background: #fff; }
+
+/* references: chip-hover highlight, crops, methodology */
+#pv-svg circle.peek { fill: #e07b06; fill-opacity: .18; stroke: #e07b06; stroke-width: 4; animation: peekpulse 1s ease-in-out infinite alternate; pointer-events: none; }
+#pv-svg line.peekln { stroke: #e07b06; stroke-width: 14; stroke-opacity: .55; stroke-linecap: round; pointer-events: none; animation: peekpulse 1s ease-in-out infinite alternate; }
+#pv-svg.peeking circle.refpt:not(.on) { opacity: .35; }
+@keyframes peekpulse { from { stroke-opacity: .9; } to { stroke-opacity: .35; } }
+.refchips button:hover:not(:disabled) { border-color: #e07b06; }
+img.refcrop { display: block; width: 100%; max-height: 260px; object-fit: contain; background: #fff; border: 1px solid #e6dccb; border-radius: 8px; margin: 6px 0; }
+details.refcls { margin: 8px 0; } details.refcls summary { cursor: pointer; color: #b45f06; font-weight: 600; }
+.muted { color: #6b7280; }
+dialog.methdlg { width: min(860px, 92vw); }
+.methlist { max-height: 70vh; overflow: auto; display: grid; gap: 8px; margin-top: 10px; }
+.methrow { border: 1px solid #eee3d2; border-radius: 8px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; }

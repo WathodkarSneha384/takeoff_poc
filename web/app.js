@@ -666,7 +666,7 @@ window.drawPlan = () => {
   const rowFocus = isRowTab(PV.tab) || iso;
   for (const z of d.zones) {
     const col = rowColour(z.row);
-    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || PV.tab === "References" || !inTab(z);
+    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || (PV.tab === "References" && !(PV.ref.group && z.row === PV.ref.group)) || !inTab(z);
     const path = z.polys.map((p) => "M" + p.map((q) => q.join(",")).join("L") + "Z").join("");
     if (rowFocus && dim) {        // other rows: just a faint outline so the selected row stands out
       h += `<path class="z faint" d="${path}" fill-rule="evenodd" onclick="pvSelect('${z.mark}')" data-mark="${z.mark}" onmouseenter="tipShow(evt,'zone','${z.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></path>`;
@@ -738,7 +738,9 @@ window.drawPlan = () => {
       ? `<g style="cursor:pointer" onclick="pvSelectSym(${m.id})"><circle cx="${m.x}" cy="${m.y}" r="${r}" fill="#fff" fill-opacity=".6" stroke="#dc2626" stroke-width="3" stroke-dasharray="5 3"/><text x="${m.x}" y="${m.y + 5}" text-anchor="middle" font-weight="700" font-size="14" fill="#dc2626">?</text><title>Column candidate (does not change the count)</title></g>`
       : `<g style="cursor:pointer" onclick="pvSelectSym(${m.id})"><path d="M${m.x} ${m.y - r}L${m.x + r} ${m.y}L${m.x} ${m.y + r}L${m.x - r} ${m.y}Z" fill="${col}" fill-opacity=".75" stroke="#fff" stroke-width="2"/><title>${esc(SYM[m.status]?.[0] || m.status)} ${esc(m.note)}</title></g>`;
   }
+  h += `<g id="pv-peek"></g>`;
   svg.innerHTML = h;
+  if (PV.tab === "References" && PV.ref.peek) pvRefPeek(PV.ref.peek);
 };
 window.pvSelect = (mark, iso) => {
   PV.sel = mark; PV.selCol = null; PV.selSym = null; PV.selDed = null;
@@ -1692,7 +1694,7 @@ window.regSave = async (id, decision) => {
 const CAT_NAMES = { "CAT-SCOPE": "Scope", "CAT-SLAB": "Slab", "CAT-THICK": "Thickness", "CAT-WALL": "Wall", "CAT-EDGE": "Edge", "CAT-JOINT": "Joint",
   "CAT-STEP": "Step", "CAT-FOLD": "Fold", "CAT-COLUMN": "Column", "CAT-BEAM": "Beam", "CAT-STEEL": "Steelwork", "CAT-OPEN": "Opening",
   "CAT-STAIR": "Stair", "CAT-GRID": "Grid", "CAT-DETAIL": "Detail", SUPPORTING: "Supporting evidence", UNCLASSIFIED: "Unclassified" };
-PV.ref = { cat: "", q: "", sub: "", area: "", pointers: true, sel: null };
+PV.ref = { cat: "", q: "", sub: "", area: "", group: "", pointers: true, sel: null, peek: "" };
 const RUN_CAT = { fold: "CAT-FOLD", cj: "CAT-JOINT", beam: "CAT-BEAM" };
 const refShowsRuns = () => !PV.ref.cat || Object.values(RUN_CAT).includes(PV.ref.cat);
 function runBox(r) {
@@ -1713,9 +1715,23 @@ function refAll() {
     r: runBox(r), view: "Plan" }));
   return [...(d.observations || []), ...runs];
 }
+function inPoly(x, y, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+// even-odd over all rings of a zone (holes are openings)
+const inZone = (z, x, y) => (z.polys || []).reduce((c, p) => (inPoly(x, y, p) ? !c : c), false);
+function inGroup(o, g) {
+  const x = (o.r[0] + o.r[2]) / 2, y = (o.r[1] + o.r[3]) / 2;
+  return (PV.data.zones || []).some((z) => z.row === g && inZone(z, x, y));
+}
 function refFiltered() {
   const R = PV.ref, q = R.q.trim().toLowerCase();
-  return refAll().filter((o) => (!R.cat || o.parent === R.cat) && (!R.sub || o.subtype === R.sub) && (!R.area || o.view === R.area)
+  return refAll().filter((o) => (!R.group || inGroup(o, R.group)) && (!R.cat || o.parent === R.cat) && (!R.sub || o.subtype === R.sub) && (!R.area || o.view === R.area)
     && (!q || [o.id, o.label, o.cat, o.subtype, o.meaning, o.reference, CAT_NAMES[o.parent]].join(" ").toLowerCase().includes(q)));
 }
 function renderRefStats() {
@@ -1723,18 +1739,21 @@ function renderRefStats() {
   const cnt = {}; all.forEach((o) => { cnt[o.parent] = (cnt[o.parent] || 0) + 1; });
   const subs = [...new Set(all.filter((o) => !R.cat || o.parent === R.cat).map((o) => o.subtype))].sort();
   const areas = [...new Set(all.map((o) => o.view))];
+  const groups = [...new Set((PV.data.zones || []).map((z) => z.row))].filter(Boolean);
+  if (!REG_CACHE) loadRegistry().then(() => { if (PV.tab === "References") renderRefStats(); });
   $("#pv-stats").innerHTML = `<div class="refbar">
-    <div class="refchips">${Object.keys(CAT_NAMES).map((k) => `<button class="${R.cat === k ? "on" : ""}" ${cnt[k] ? "" : "disabled"} onclick="pvRefCat('${k}')">${esc(CAT_NAMES[k])} <b>${cnt[k] || 0}</b></button>`).join("")}</div>
+    <div class="refchips"><button class="${!R.cat ? "on" : ""}" onclick="pvRefCat('')">All <b>${all.length}</b></button>${Object.keys(CAT_NAMES).map((k) => `<button class="${R.cat === k ? "on" : ""}" ${cnt[k] ? "" : "disabled"} onclick="pvRefCat('${k}')" onmouseenter="pvRefPeek('${k}')" onmouseleave="pvRefPeek('')">${esc(CAT_NAMES[k])} <b>${cnt[k] || 0}</b></button>`).join("")}</div>
     <div class="row">
       <input id="ref-q" placeholder="Search C22, GR.3, STAIR, -1480…" value="${esc(R.q)}" oninput="PV.ref.q=this.value;pvRefRefresh()" />
       <select onchange="PV.ref.sub=this.value;pvRefRefresh()"><option value="">All subcategories</option>${subs.map((x) => `<option ${R.sub === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+      <select onchange="PV.ref.group=this.value;pvRefRefresh()"><option value="">All slab groups</option>${groups.map((g) => `<option ${R.group === g ? "selected" : ""} value="${esc(g)}">${esc(g)} · ${(PV.data.zones || []).filter((z) => z.row === g).length} zones</option>`).join("")}</select>
       <select onchange="PV.ref.area=this.value;pvRefRefresh()"><option value="">All review areas</option>${areas.map((x) => `<option ${R.area === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
       <button class="${R.pointers ? "on" : ""}" onclick="PV.ref.pointers=!PV.ref.pointers;pvRefRefresh()">Pointers ${R.pointers ? "on" : "off"}</button>
-      <button onclick="pvRefFind('Contractor summary')">Special note</button><button onclick="pvRefFind('Default structural slab instruction')">UNO summary</button>
+      <button onclick="pvRefFind('Contractor summary')">Special note</button><button onclick="pvRefFind('Default structural slab instruction')">UNO summary</button><button onclick="pvMethodology()">Approved methodology${REG_CACHE ? ` (${regApproved().length})` : ""}</button>
       <span class="small">${refFiltered().length} / ${all.length} observations</span></div></div>`;
   $("#pv-tabname").textContent = "Drawing references";
 }
-window.pvRefCat = (k) => { PV.ref.cat = PV.ref.cat === k ? "" : k; PV.ref.sub = ""; pvRefRefresh(); };
+window.pvRefCat = (k) => { PV.ref.cat = !k || PV.ref.cat === k ? "" : k; PV.ref.peek = ""; PV.ref.sub = ""; pvRefRefresh(); };
 window.pvRefRefresh = () => { const f = document.activeElement?.id; renderRefStats(); drawPlan(); renderPlanDetail(); if (f === "ref-q") { const i = $("#ref-q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); } };
 window.pvRef = (id) => { PV.ref.sel = id; const o = refAll().find((x) => x.id === id); drawPlan(); renderPlanDetail(); if (o) pvCentre([(o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2]); };
 window.pvRefFind = (subtype) => {
@@ -1746,14 +1765,17 @@ window.pvRefFind = (subtype) => {
 function refPanel() {
   const list = refFiltered(), o = refAll().find((x) => x.id === PV.ref.sel);
   const rows = list.slice(0, 400).map((x) => `<button class="refrow ${PV.ref.sel === x.id ? "on" : ""}" onclick="pvRef('${x.id}')"><b>${esc(x.id)}</b> ${esc(x.label)}<span>${esc(CAT_NAMES[x.parent] || x.parent)} · ${esc(x.subtype)}</span></button>`).join("");
-  const insp = o ? `<div class="eyebrow">${esc(o.parent)} › ${esc(o.subtype)}</div><h3>${esc(o.label)}</h3>
+  const insp = o ? `<div class="eyebrow">${esc(CAT_NAMES[o.parent] || o.parent)} › ${esc(o.subtype)}</div><h3>${esc(o.label)}</h3>
+    ${o.section ? "" : `<img class="refcrop" src="${cropUrl(o, 1.0)}" alt="" onerror="this.remove()">`}
+    <p class="small muted">Source locator: x ${Math.round(o.r[0])}–${Math.round(o.r[2])}, y ${Math.round(o.r[1])}–${Math.round(o.r[3])} (drawing coordinates; not measured geometry).</p>
     <p>${esc(o.meaning)}</p>
     ${(o.summary || []).length ? `<ul class="small">${o.summary.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
-    <table class="tbl small calc-t"><tbody>
+    ${regFor(o.parent).length ? `<p class="small">Method: ${regFor(o.parent).map((e) => `<span class="pill ok" title="${esc(e.rule)}">${esc(e.id)} ${esc(e.title)}</span>`).join(" ")}</p>` : ""}
+    <details class="refcls"><summary>Classification and references</summary><table class="tbl small calc-t"><tbody>
       <tr><td>Basis</td><td>${esc(o.basis)}</td></tr><tr><td>Role</td><td>${esc(o.role)}</td></tr>
       <tr><td>Status</td><td><span class="pill ${o.status === "Observed" ? "ok" : "warn"}">${esc(o.status)}</span></td></tr>
       <tr><td>Reference</td><td>${esc(o.reference)}</td></tr><tr><td>Link</td><td>${esc(o.correlation)}</td></tr>
-      <tr><td>Review</td><td>${esc(o.review)}</td></tr><tr><td>Area</td><td>${esc(o.view)}</td></tr></tbody></table>
+      <tr><td>Review</td><td>${esc(o.review)}</td></tr><tr><td>Area</td><td>${esc(o.view)}</td></tr><tr><td>ID</td><td>${esc(o.id)}</td></tr></tbody></table></details>
     ${o.section && o.section.sheet_id ? `<img class="secprev" src="${secUrl(o)}" alt="Section ${esc(o.section.mark)}" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')" onerror="this.remove()">` : ""}
     ${o.run ? `<button class="primary" onclick="pvSelectRun('${o.run}')">Open in Miscellaneous</button>` : ""}
     ${o.section ? (o.section.sheet_id ? `<button class="primary" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')">Open section sheet ${esc(o.section.sheet)}</button>`
@@ -1801,6 +1823,7 @@ function tipHtml(kind, key) {
   if (kind === "ref") {
     const o = refAll().find((x) => x.id === key); if (!o) return "";
     return `<div class="eyebrow">${esc(CAT_NAMES[o.parent] || o.parent)} › ${esc(o.subtype)}</div><b>${esc(o.id)} · ${esc(o.label)}</b>
+      ${o.section || o.run ? "" : `<div class="tipsec"><img src="${cropUrl(o, 0.7)}" alt="" onload="tipMove()" onerror="this.parentNode.remove()"></div>`}
       <p>${esc(o.meaning || "")}</p><table>${row("Status", esc(o.status))}${row("Reference", esc(o.reference))}${row("Area", esc(o.view))}</table>
       ${o.section ? (o.section.sheet_id ? `<div class="tipsec"><img src="${secUrl(o)}" alt="" onload="tipMove()" onerror="this.parentNode.innerHTML='Section view not located on sheet ${esc(o.section.sheet)}'"></div><div class="small">Section ${esc(o.section.mark)} · sheet ${esc(o.section.sheet)} - click to open</div>`
         : `<div class="small">Sheet ${esc(o.section.sheet)} isn't in this upload.</div>`) : ""}`;
@@ -1840,3 +1863,44 @@ window.tipMove = (ev) => {
   t.style.top = Math.max(8, Math.min(innerHeight - hh - 8, y + 14)) + "px";
 };
 window.tipHide = () => { const t = $("#pvtip"); if (t) t.style.display = "none"; };
+
+// ---- crops, chip-hover highlight, approved methodology
+function cropUrl(o, k) {
+  const [x0, y0, x1, y1] = o.r, r = Math.max(35, Math.max(x1 - x0, y1 - y0) * 1.4) * k;
+  return `/api/sheets/${PV.data.sheet_id}/crop?x=${((x0 + x1) / 2).toFixed(1)}&y=${((y0 + y1) / 2).toFixed(1)}&r=${r.toFixed(0)}`;
+}
+// Hovering a category chip lights up every mark of that kind on the floor (columns, folds, ...).
+window.pvRefPeek = (k) => {
+  PV.ref.peek = k;
+  const g = $("#pv-peek"); if (!g) return;
+  if (!k) { g.innerHTML = ""; $("#pv-svg").classList.remove("peeking"); return; }
+  let h = "";
+  for (const o of refAll()) {
+    if (o.parent !== k || (PV.ref.group && !inGroup(o, PV.ref.group))) continue;
+    if (o.run) {
+      const r = PV.data.runs.find((x) => x.mark === o.run);
+      for (const ln of (r.lines && r.lines.length ? r.lines : r.line ? [r.line] : []))
+        h += `<line class="peekln" x1="${ln[0][0]}" y1="${ln[0][1]}" x2="${ln[1][0]}" y2="${ln[1][1]}"/>`;
+      continue;
+    }
+    const [x0, y0, x1, y1] = o.r, rr = Math.max(14, Math.max(x1 - x0, y1 - y0) / 2 + 8);
+    h += `<circle class="peek" cx="${(x0 + x1) / 2}" cy="${(y0 + y1) / 2}" r="${rr}"/>`;
+  }
+  g.innerHTML = h;
+  $("#pv-svg").classList.add("peeking");
+};
+let REG_CACHE = null;
+async function loadRegistry() { try { REG_CACHE = await api("/registry"); } catch (e) { REG_CACHE = { entries: [] }; } return REG_CACHE; }
+const regApproved = () => ((REG_CACHE && REG_CACHE.entries) || []).filter((e) => e.status === "approved" || e.status === "user_directed");
+const regFor = (cat) => regApproved().filter((e) => e.category === cat);
+window.pvMethodology = async () => {
+  if (!REG_CACHE) await loadRegistry();
+  const cat = PV.ref.cat, list = regApproved().filter((e) => !cat || e.category === cat || e.kind === "requirement" || e.category === "All");
+  let dlg = $("#methdlg");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "methdlg"; dlg.className = "secdlg methdlg"; document.body.append(dlg); }
+  dlg.innerHTML = `<div class="row"><b>Approved methodology${cat ? ` · ${esc(CAT_NAMES[cat] || cat)}` : ""}</b><span class="small">${list.length} steps approved or directed by CES - the rules this view follows</span>
+    <button onclick="this.closest('dialog').close()">Close</button></div>
+    <div class="methlist">${list.map((e) => `<div class="methrow"><div><b>${esc(e.id)}</b> <span class="pill ${e.status === "approved" ? "ok" : ""}">${esc(e.status.replace("_", " "))}</span> <span class="small">${esc(CAT_NAMES[e.category] || e.category || e.kind)}${e.revision ? ` · rev ${e.revision}` : ""}</span></div>
+      <div><b>${esc(e.title)}</b></div><div>${esc(e.rule)}</div>${e.how ? `<div class="small muted">In the app: ${esc(e.how)}</div>` : ""}</div>`).join("") || `<p class="hint">Nothing approved yet for this category - approve rules in Glossary › Registry.</p>`}</div>`;
+  dlg.showModal();
+};
