@@ -401,7 +401,49 @@ def build_ces_file(s: Session, pid: int, approved_only: bool = False, prepared_b
             notes.append((it.floor, "CHECK", f"{it.category} {it.size} {it.quantity:g} {it.unit}: {it.notes}", "open"))
     ref = p.tender_ref or f"P{pid}"
     return export_ces_workbook(levels, settings.export_dir / f"{ref} Quantities-PT.xlsx", tender_name=p.name,
-                               consultant=p.consultant, prepared_by=prepared_by, notes=notes)
+                               consultant=p.consultant, prepared_by=prepared_by, notes=notes,
+                               calcs=_calc_levels(s, pid, sheets))
+
+
+def _calc_levels(s: Session, pid: int, sheets) -> list[dict]:
+    """Per-level arithmetic for the Calculations sheet (zones: gross - deductions = net; runs by class)."""
+    out = []
+    floors = sorted({sh.floor for sh in sheets if sh.extractor == "drawing" and sh.render_path and sh.review_status != "n/a"})
+    for fl in floors:
+        try:
+            d = level_drawing(pid, fl, s)
+        except Exception:  # noqa: BLE001 - a level without a measured drawing is simply skipped
+            continue
+        stairs = [o["r"] for o in d.get("observations") or [] if o.get("parent") == "CAT-STAIR"] + \
+                 [h["rect"] for h in d.get("held") or [] if h.get("kind") == "stair" and h.get("rect")]
+
+        def kind(dd):
+            x, y = dd.get("centre") or (0, 0)
+            return "stair void" if any(min(r[0], r[2]) - 25 <= x <= max(r[0], r[2]) + 25 and
+                                       min(r[1], r[3]) - 25 <= y <= max(r[1], r[3]) + 25 for r in stairs) else "opening"
+        rows = []
+        for r in d.get("rows") or []:
+            zs = [z for z in d["zones"] if z.get("row") == r["row"]]
+            if not zs:
+                continue
+            rows.append({"row": r["row"], "client": r.get("client"), "zones": [{
+                "mark": z["mark"], "location": z.get("location", ""), "gross": z.get("gross_m2", z["area_m2"]),
+                "deds": [{"id": dd["id"], "kind": kind(dd), "area": dd["area_m2"]} for dd in z.get("deductions") or []]
+                + [{"id": c.get("id", ""), "kind": "reviewer correction", "area": c.get("delta_m2", 0)} for c in z.get("corrections") or []],
+                "status": "approved" if z.get("decided") and z.get("include") else ("left out" if not z.get("include") else "draft"),
+                "method": {"default": "UNO thickness, untagged", "tagged": f"tag {z.get('tag')}", "callout": f"local tag {z.get('tag')} kept at UNO",
+                           "min": f"minimum tag {z.get('tag')}", "rc": f"RC tag {z.get('tag')}"}.get(z.get("kind"), z.get("reason") or "")
+                          + " · traced outline, cell count"} for z in sorted(zs, key=lambda z: -z["area_m2"])]})
+        runs = {}
+        for rn in d.get("runs") or []:
+            name = {"fold": f"Fold F{rn['size']}", "cj": "Construction joint"}.get(rn["kind"], f"Beam {rn['size']}")
+            runs.setdefault(name, []).append({"mark": rn["mark"], "length": rn["length_m"],
+                                              "status": "approved" if rn.get("decided") else "draft",
+                                              "method": "measured along the setdown outline" if rn.get("method") == "outline"
+                                              else "step edge at the level marker" if rn["kind"] == "fold" else "measured on the plan"})
+        out.append({"floor": fl, "scale": d.get("scale"), "sheet": d.get("title", ""), "rows": rows,
+                    "runs": [{"name": k, "parts": v} for k, v in runs.items()]})
+    return out
 
 
 # ------------------------------------------------------------------ guided review (step 3) + preview (step 4)

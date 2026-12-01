@@ -1250,7 +1250,8 @@ function rowPanel(row, sel) {
   const r = d.rows.find((x) => x.row === row) || {};
   const head = `<div class="eyebrow">Scope check · ${esc(tabLabel(row))}</div>
     <div class="rowsum"><b>${fmt(tot, 2)} m²</b> traced in ${zs.length} zone${zs.length !== 1 ? "s" : ""}${r.client != null ? ` · manual ${fmt(r.client, 2)} m²` : ""}</div>
-    <div class="calc small">${zs.map((z) => `${z.mark} ${fmt(z.area_m2, 2)}`).join(" + ")} = <b>${fmt(tot, 2)} m²</b></div>`;
+    <div class="calc small">${zs.map((z) => `${z.mark} ${fmt(z.area_m2, 2)}`).join(" + ")} = <b>${fmt(tot, 2)} m²</b></div>
+    ${groupWorksheet(row, zs, d, r)}`;
   const z = sel && sel.row === row ? sel : zs[0];
   if (!z) return head + `<p class="hint">No zone on the drawing is in this row.</p>`;
   const others = zs.filter((x) => x.mark !== z.mark);
@@ -1449,12 +1450,9 @@ function zoneInspector(z, inRow) {
   return `${inRow ? "" : `<div class="eyebrow">${esc(tabLabel(z.row))}${z.pour ? ` · Pour ${z.pour}` : ""}</div>`}
     <div class="taxon">${esc(tc)} › ${esc(ts)}</div>
     <h3>${z.mark} · ${esc(z.location || "zone")}</h3><div class="big">${fmt(z.area_m2, 2)} m² <span class="small">net</span></div>
-    <table class="tbl small calc-t"><tbody>
-      <tr><td>Gross outline</td><td class="num">${fmt(gross, 2)}</td><td class="small">m²</td></tr>${dedRows}
-      ${(z.corrections || []).map((c) => `<tr title="${esc(c.reason)} - ${esc(c.by)}"><td>${c.delta_m2 >= 0 ? "−" : "+"} ${esc(c.id)}</td><td class="num">${fmt(Math.abs(c.delta_m2), 2)}</td><td class="small">${c.kind === "missing_deduction" ? "added deduction" : `${esc(c.deduction)} ${fmt(c.before_m2, 2)} → ${fmt(c.after_m2, 2)}`} · ${esc(c.by)}</td></tr>`).join("")}
-      <tr class="tot"><td>Net</td><td class="num"><b>${fmt(z.area_m2, 2)}</b></td><td class="small">m² → ${esc(z.row)}</td></tr></tbody></table>
     <div class="row small"><span class="pill ${ec}" title="${esc(en)}">${es}</span><span class="hint">${esc(en)}</span></div>
-    <details><summary class="small">Measurement method</summary>${polyMethod(z, d)}${zoneCalc(z, d)}</details>
+    ${zoneWorksheet(z, d)}
+    <details class="ws"><summary>Boundary evidence and supervisor check</summary>${zoneCalc(z, d)}</details>
     ${decisionBlock(z, "zone")}
     ${d._snap ? "" : `<div class="row small" style="margin-top:6px">
       <button onclick="pvSuggest('deduction_change', '${PV.selDed ? "deduction:" + PV.selDed : "zone:" + z.mark}')" ${deds.length ? "" : "disabled"}>Suggest deduction change</button>
@@ -1481,7 +1479,7 @@ function runInspector(run) {
     <table class="tbl small calc-t"><tbody>${parts.map((x) => `<tr class="${x.mark === run.mark ? "on" : ""}" onclick="pvSelectRun('${x.mark}', false)" style="cursor:pointer"><td>${x.mark}</td><td class="num">${fmt(x.length_m, 2)}</td><td class="small">m</td></tr>`).join("")}
       <tr class="tot"><td>${run.kind === "cj" ? "All joints" : "Class total"}</td><td class="num"><b>${fmt(run.item_total, 2)}</b></td><td class="small">m</td></tr></tbody></table>
     <div class="row small"><span class="pill ${ec}">${es}</span><span class="hint">${esc(en)}</span></div>
-    <details><summary class="small">Measurement method</summary><p class="hint">${how} (1:${d.scale}).</p></details>
+    ${runWorksheet(run, d, how)}
     ${decisionBlock(run, "run", d._snap ? "" : `<input id="pv-len" type="number" step="0.01" placeholder="class total m" style="width:110px" /><button onclick="pvAct(${run.item_id}, 'set_quantity')">Save total</button>`)}
     ${d._snap ? "" : `<div class="row small" style="margin-top:8px">Pour <select onchange="pvSetPour(${run.item_id}, this.value)">${Array.from({ length: (d.pours || {}).count || 1 }, (_, i) => `<option ${(run.pour || 1) === i + 1 ? "selected" : ""} value="${i + 1}">Pour ${i + 1}</option>`).join("")}</select></div>`}
     <details id="pv-hist-box"><summary class="small">Decision history</summary><div id="pv-hist" class="small">Loading…</div></details>`;
@@ -1904,3 +1902,117 @@ window.pvMethodology = async () => {
       <div><b>${esc(e.title)}</b></div><div>${esc(e.rule)}</div>${e.how ? `<div class="small muted">In the app: ${esc(e.how)}</div>` : ""}</div>`).join("") || `<p class="hint">Nothing approved yet for this category - approve rules in Glossary › Registry.</p>`}</div>`;
   dlg.showModal();
 };
+
+// ---- calculation worksheet: every number shown with the arithmetic behind it ---------------------------
+const M2 = (n) => `${Number(n || 0).toFixed(2)} m²`;
+const mPerPt = (d) => 0.0254 / 72 * (d.scale || 100);
+const facts = (rows) => `<dl class="wsfacts">${rows.filter(Boolean).map(([a, b, c]) => `<div class="${c || ""}"><dt>${a}</dt><dd>${b}</dd></div>`).join("")}</dl>`;
+function shoelace(ring, mpp) {
+  const [ox, oy] = ring[0];
+  const v = ring.map(([x, y]) => [(x - ox) * mpp, (y - oy) * mpp]);
+  const terms = v.map(([x, y], i) => { const [a, b] = v[(i + 1) % v.length]; return x * b - a * y; });
+  const sum = terms.reduce((a, b) => a + b, 0);
+  return { v, terms, sum, area: Math.abs(sum) / 2 };
+}
+function isRect(ring) {
+  return ring.length === 4 && ring.every((p, i) => { const q = ring[(i + 1) % 4]; return (Math.abs(p[0] - q[0]) < 0.6) !== (Math.abs(p[1] - q[1]) < 0.6); });
+}
+function polygonWork(ring, mpp, label) {
+  const sl = shoelace(ring, mpp);
+  if (isRect(ring)) {
+    const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+    const w = (Math.max(...xs) - Math.min(...xs)) * mpp, h = (Math.max(...ys) - Math.min(...ys)) * mpp;
+    return { area: w * h, html: `<p class="wsline">${label ? `<b>${label}</b> · ` : ""}Rectangle ${w.toFixed(4)} m × ${h.toFixed(4)} m = <b>${M2(w * h)}</b> (rounded after multiplying).</p>` };
+  }
+  return { area: sl.area, html: `<p class="wsline">${label ? `<b>${label}</b> · ` : ""}Closed polygon (shoelace), ${ring.length} vertices: ½ × |${sl.sum.toFixed(4)} m²| = <b>${M2(sl.area)}</b>.</p>
+    <details class="ws sub2"><summary>Vertex coordinates and area terms</summary>
+      <p class="small muted">Coordinates in metres from vertex 1, east and down positive. The last edge returns to vertex 1. Area term = xᵢ·yᵢ₊₁ − xᵢ₊₁·yᵢ.</p>
+      <div class="wstable"><table class="tbl small"><thead><tr><th>Edge</th><th>X (m)</th><th>Y (m)</th><th>Area term (m²)</th></tr></thead><tbody>
+      ${sl.v.map(([x, y], i) => `<tr><td>${i + 1} → ${(i + 1) % sl.v.length + 1}</td><td class="num">${x.toFixed(3)}</td><td class="num">${y.toFixed(3)}</td><td class="num">${sl.terms[i].toFixed(3)}</td></tr>`).join("")}
+      <tr class="tot"><td>Σ</td><td></td><td></td><td class="num">${sl.sum.toFixed(3)}</td></tr></tbody></table></div></details>` };
+}
+// Is a deduction a stair void? (it sits on a stair the drawing inventory found)
+function dedKind(dd, d) {
+  const [x, y] = dd.centre || [0, 0];
+  const st = [...(d.observations || []).filter((o) => o.parent === "CAT-STAIR").map((o) => o.r),
+    ...(d.held || []).filter((h) => h.kind === "stair" && h.rect).map((h) => h.rect)];
+  return st.some(([x0, y0, x1, y1]) => x >= Math.min(x0, x1) - 25 && x <= Math.max(x0, x1) + 25 && y >= Math.min(y0, y1) - 25 && y <= Math.max(y0, y1) + 25) ? "stair" : "opening";
+}
+function zoneWorksheet(z, d) {
+  const mpp = mPerPt(d), gross = z.gross_m2 ?? z.area_m2, deds = z.deductions || [], corr = z.corrections || [];
+  const dsum = deds.reduce((a, x) => a + x.area_m2, 0);
+  const approved = z.decided && z.include;
+  const byKind = (k) => deds.filter((x) => dedKind(x, d) === k);
+  const dedList = (title, list) => list.length ? `<div class="wsh4">${title}</div>${facts(list.map((x) => [`${x.id} · ${title === "Stairs" ? "stair void" : "opening"} · edge ${fmt(x.perimeter_m, 2)} m`, `−${M2(x.area_m2)}`]))}` : "";
+  const rings = z.polys || [];
+  const outer = rings.reduce((a, b) => (b.length && shoelace(b, mpp).area > shoelace(a, mpp).area ? b : a), rings[0] || []);
+  const ow = outer.length ? polygonWork(outer, mpp) : null;
+  const allow = ow ? gross - ow.area : 0;
+  const corrSum = corr.reduce((a, c) => a + c.delta_m2, 0);
+  return `<div class="ws">
+    <div class="wsh">Area calculation</div>
+    ${facts([[approved ? "Gross area" : "Draft gross area", M2(gross)],
+      deds.length ? ["Deduction subtotal", `−${M2(dsum)}`] : null,
+      ...corr.map((c) => [`${esc(c.id)} · reviewer correction (${esc(c.by)})`, `${c.delta_m2 >= 0 ? "−" : "+"}${M2(Math.abs(c.delta_m2))}`]),
+      [approved ? "Approved net area" : "Draft net area", `<b>${M2(z.area_m2)}</b>`, "tot"]])}
+    ${deds.length ? `<div class="wsh">Stair and opening deductions</div>${dedList("Stairs", byKind("stair"))}${dedList("Openings", byKind("opening"))}`
+      : `<p class="small muted">No openings or stair voids inside this zone.</p>`}
+    ${approved ? "" : `<p class="small muted">Draft measurement at the sheet scale 1:${d.scale}. Verify the boundary and scale before issuing the take-off.</p>`}
+    <div class="wsh">Measurement method</div>
+    <p class="small muted">Drawing scale 1:${d.scale} (SCALE note on the sheet) → 1 PDF point = ${mpp.toFixed(6)} m on the ground.</p>
+    ${ow ? ow.html : ""}
+    ${ow ? `<p class="wsline">The outline is traced through the centres of the edge cells; the measured area counts whole cells, which adds half a cell along the boundary: ${M2(ow.area)} ${allow >= 0 ? "+" : "−"} ${Math.abs(allow).toFixed(2)} m² = <b>${M2(gross)}</b> gross.</p>` : ""}
+    ${deds.length ? `<details class="ws sub2"><summary>Deduction calculations (${deds.length})</summary>
+      ${deds.map((x) => { const pw = polygonWork(x.ring, mpp, `${x.id} · ${dedKind(x, d) === "stair" ? "stair void" : "opening"}`); return pw.html + `<p class="small muted">Deducted by cell count: ${M2(x.area_m2)} (the traced outline runs through the edge-cell centres; whole cells add ${(x.area_m2 - pw.area).toFixed(2)} m² along its edge).</p>`; }).join("")}</details>` : ""}
+    <p class="wsline"><b>${M2(gross)}</b>${deds.length ? ` − ${deds.map((x) => x.area_m2.toFixed(2)).join(" − ")}` : ""}${corr.length ? ` ${corrSum >= 0 ? "−" : "+"} ${Math.abs(corrSum).toFixed(2)}` : ""} = <b>${M2(z.area_m2)}</b> net → ${esc(z.row)} (rounded after calculating).</p>
+  </div>`;
+}
+function groupWorksheet(row, zs, d, r) {
+  const gross = zs.reduce((a, z) => a + (z.gross_m2 ?? z.area_m2), 0), net = zs.reduce((a, z) => a + z.area_m2, 0);
+  const deds = zs.flatMap((z) => (z.deductions || []).map((x) => ({ ...x, zone: z.mark })));
+  const st = deds.filter((x) => dedKind(x, d) === "stair"), op = deds.filter((x) => dedKind(x, d) !== "stair");
+  const appr = zs.filter((z) => z.decided && z.include).length;
+  let uno = "";
+  if (row === d.main_row) {
+    const all = d.zones.filter((z) => inPour(z));
+    const foot = all.reduce((a, z) => a + (z.gross_m2 ?? z.area_m2), 0);
+    const other = all.filter((z) => z.row !== row).reduce((a, z) => a + (z.gross_m2 ?? z.area_m2), 0);
+    const def = zs.filter((z) => z.kind === "default"), tag = zs.filter((z) => z.kind !== "default");
+    const dn = def.reduce((a, z) => a + z.area_m2, 0), tn = tag.reduce((a, z) => a + z.area_m2, 0);
+    uno = `<details class="ws" open><summary>UNO · ${esc(d.uno?.slab?.thickness || "")} mm reconciliation</summary>
+      ${facts([["Draft footprint considered (all traced zones, gross)", M2(foot)],
+        ["Locally assigned to other thicknesses or left out", `−${M2(other)}`],
+        ["Footprint at the UNO thickness, gross", M2(foot - other)],
+        ["Openings and stair voids inside it", `−${M2(gross - net)}`],
+        [`Default UNO area (${def.length} untagged zone${def.length !== 1 ? "s" : ""})`, M2(dn)],
+        [`Explicitly tagged ${esc(d.uno?.slab?.thickness || "")} mm (${tag.length} zone${tag.length !== 1 ? "s" : ""})`, `+${M2(tn)}`],
+        ["Combined draft area", `<b>${M2(dn + tn)}</b>`, "tot"]])}
+      <p class="wsline">${M2(foot)} − ${(other).toFixed(2)} − ${(gross - net).toFixed(2)} = <b>${M2(dn + tn)}</b> (rounded after calculating).</p>
+      <p class="small muted">UNO note: “${esc(d.uno?.slab?.text || "")}”. Default applies only to untagged slab; local tags and other thicknesses are subtracted once.</p></details>`;
+  }
+  return `<div class="ws"><div class="wsh">${esc(tabLabel(row))} summary</div>
+    ${facts([["Group gross", M2(gross)],
+      st.length ? [`Stair voids (${st.length})`, `−${M2(st.reduce((a, x) => a + x.area_m2, 0))}`] : null,
+      op.length ? [`Openings (${op.length})`, `−${M2(op.reduce((a, x) => a + x.area_m2, 0))}`] : null,
+      [appr === zs.length && zs.length ? "Group approved net" : "Group draft net", `<b>${M2(net)}</b>`, "tot"],
+      r.client != null ? ["Estimator manual take-off", M2(r.client)] : null,
+      r.client != null ? ["Difference (traced − manual)", `${net - r.client >= 0 ? "+" : "−"}${M2(Math.abs(net - r.client))} (${r.client ? ((net - r.client) / r.client * 100).toFixed(1) : "–"}%)`] : null])}
+    ${deds.length ? `<details class="ws sub2"><summary>Stair and opening deductions by zone</summary>${facts(deds.map((x) => [`${x.zone} · ${x.id} · ${dedKind(x, d) === "stair" ? "stair void" : "opening"}`, `−${M2(x.area_m2)}`]))}</details>` : ""}
+    ${uno}</div>`;
+}
+function runWorksheet(run, d, how) {
+  const mpp = mPerPt(d), segs = (run.lines && run.lines.length ? run.lines : run.line ? [run.line] : []);
+  const L = segs.map(([[x0, y0], [x1, y1]]) => Math.hypot(x1 - x0, y1 - y0) * mpp), sum = L.reduce((a, b) => a + b, 0);
+  const steps = run.kind === "fold"
+    ? "Follow the setdown label or leader to locate the fold. Confirm the physical start, end and changes of direction in plan and section. Add the lengths of the physical segments in metres."
+    : run.kind === "cj" ? "Follow the joint line from end to end; add the segment lengths in metres." : "Beam length = zone area ÷ beam width, read from the deep tag.";
+  return `<div class="ws"><div class="wsh">Length calculation</div>
+    ${segs.length ? `<div class="wstable"><table class="tbl small"><thead><tr><th>Segment</th><th>Start (x, y)</th><th>End (x, y)</th><th>Length (m)</th></tr></thead><tbody>
+      ${segs.map(([[x0, y0], [x1, y1]], i) => `<tr><td>${i + 1}</td><td>${x0.toFixed(0)}, ${y0.toFixed(0)}</td><td>${x1.toFixed(0)}, ${y1.toFixed(0)}</td><td class="num">${L[i].toFixed(3)}</td></tr>`).join("")}
+      <tr class="tot"><td colspan="3">Σ segments</td><td class="num">${sum.toFixed(3)}</td></tr></tbody></table></div>
+      <p class="wsline">${L.map((x) => x.toFixed(3)).join(" + ")} = <b>${sum.toFixed(3)} m</b>${Math.abs(sum - run.length_m) >= 0.005 ? ` → recorded run <b>${Number(run.length_m).toFixed(2)} m</b> (${Math.abs(sum - run.length_m) > 0.05 ? "measured along the traced edge" : "shown coordinates are rounded to 0.1 pt"})` : ""}.</p>`
+      : `<p class="wsline">Measured run <b>${fmt(run.length_m, 2)} m</b>.</p>`}
+    <div class="wsh">Measurement method</div>
+    <p class="small muted">Plan coordinates in PDF points × ${mpp.toFixed(6)} m (1:${d.scale}). ${how}.</p><p class="small">${steps}</p>
+    ${run.item_total != null ? `<p class="wsline">Class total ${esc(runName(run))}: <b>${fmt(run.item_total, 2)} m</b> across ${(d.runs || []).filter((x) => x.item_id === run.item_id).length} run(s).</p>` : ""}</div>`;
+}

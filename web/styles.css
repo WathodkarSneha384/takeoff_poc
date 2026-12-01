@@ -409,3 +409,17 @@ details.refcls { margin: 8px 0; } details.refcls summary { cursor: pointer; colo
 dialog.methdlg { width: min(860px, 92vw); }
 .methlist { max-height: 70vh; overflow: auto; display: grid; gap: 8px; margin-top: 10px; }
 .methrow { border: 1px solid #eee3d2; border-radius: 8px; padding: 8px 10px; display: grid; gap: 3px; font-size: 13px; }
+
+/* calculation worksheet */
+.ws { margin: 10px 0; }
+.ws .wsh { font-weight: 700; font-size: 13px; color: #1f2937; margin: 12px 0 4px; padding-bottom: 3px; border-bottom: 1px solid #eee3d2; }
+.ws .wsh4 { font-weight: 600; font-size: 12px; color: #6b7280; margin: 6px 0 2px; }
+dl.wsfacts { margin: 4px 0; display: grid; gap: 0; }
+dl.wsfacts div { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; border-bottom: 1px dashed #f0e6d6; font-size: 13px; }
+dl.wsfacts dt { color: #4b5563; } dl.wsfacts dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+dl.wsfacts div.tot { border-bottom: 2px solid #e07b06; font-weight: 700; }
+.wsline { font-size: 13px; background: #fbf7f0; border-left: 3px solid #e07b06; padding: 5px 8px; margin: 6px 0; border-radius: 4px; font-variant-numeric: tabular-nums; }
+details.ws > summary { cursor: pointer; color: #b45f06; font-weight: 600; font-size: 13px; }
+details.ws.sub2 { margin: 4px 0 8px; } details.ws.sub2 > summary { font-weight: 500; font-size: 12px; }
+.wstable { max-height: 260px; overflow: auto; border: 1px solid #eee3d2; border-radius: 6px; margin: 4px 0; }
+.wstable table { width: 100%; } .wstable th { position: sticky; top: 0; background: #faf5ec; }

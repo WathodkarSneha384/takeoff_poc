@@ -157,7 +157,7 @@ class Writer:
 # --------------------------------------------------------------------- export
 def export_ces_workbook(levels: list[LevelData], path: Path, tender_name: str = "", consultant: str = "",
                         prepared_by: str = "", notes: list[tuple] | None = None,
-                        template: Path | None = None) -> Path:
+                        template: Path | None = None, calcs: list[dict] | None = None) -> Path:
     cfg = load_glossary().get("template", {})
     own_cols = cfg.get("ps_sir_cols_ref", "own_level") == "own_level"
 
@@ -304,6 +304,8 @@ def export_ces_workbook(levels: list[LevelData], path: Path, tender_name: str = 
                    "U": f'=IF(OR(K{t}=0,K{t}=""),"",SUM(U{ex_first}:U{t})*1000/K{t})'}, formulas=False)
 
     _notes_sheet(wb, notes or [], levels)
+    if calcs:
+        _calc_sheet(wb, calcs)
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
     return path
@@ -330,6 +332,59 @@ def _notes_sheet(wb, notes: list[tuple], levels: list[LevelData]) -> None:
         ws.column_dimensions[col].width = wd
     for row in ws.iter_rows(min_row=2):
         row[2].alignment = Alignment(wrap_text=True, vertical="top")
+
+
+def _calc_sheet(wb, calcs: list[dict]) -> None:
+    """The arithmetic behind every slab and run quantity, level by level, with live formulas:
+    gross - deductions = net per zone, zones summed per workbook row, runs summed per class."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    ws = wb.create_sheet("Calculations")
+    hdr = PatternFill("solid", fgColor="1F3A5F")
+    lvl = PatternFill("solid", fgColor="F7E6CC")
+    tot = Font(bold=True)
+    top = Border(top=Side(style="thin", color="E07B06"))
+    ws.append(["Level", "Workbook row", "Zone / run", "Location", "Gross m²", "Deductions", "Deduction m²", "Net m²",
+               "Length m", "Status", "Method"])
+    for c in range(1, 12):
+        ws.cell(1, c).font = Font(bold=True, color="FFFFFF")
+        ws.cell(1, c).fill = hdr
+    for lv in calcs:
+        ws.append([f"{lv['floor']} · scale 1:{lv['scale']} · {lv['sheet']}"])
+        r = ws.max_row
+        for c in range(1, 12):
+            ws.cell(r, c).fill = lvl
+        ws.cell(r, 1).font = tot
+        for row in lv["rows"]:
+            first = ws.max_row + 1
+            for z in row["zones"]:
+                ws.append([lv["floor"], row["row"], z["mark"], z["location"], z["gross"],
+                           ", ".join(f"{d['id']} {d['kind']} {d['area']:.2f}" for d in z["deds"]) or "-",
+                           sum(d["area"] for d in z["deds"]), None, None, z["status"], z["method"]])
+                n = ws.max_row
+                ws.cell(n, 8, f"=E{n}-G{n}")
+            last = ws.max_row
+            ws.append([lv["floor"], row["row"], f"Row total ({len(row['zones'])} zones)", "",
+                       f"=SUM(E{first}:E{last})", "", f"=SUM(G{first}:G{last})", f"=SUM(H{first}:H{last})", None,
+                       f"manual {row['client']:.2f} m²" if row.get("client") is not None else "", "Σ net of the zones above"])
+            for c in range(1, 12):
+                ws.cell(ws.max_row, c).font = tot
+                ws.cell(ws.max_row, c).border = top
+        for run in lv["runs"]:
+            first = ws.max_row + 1
+            for seg in run["parts"]:
+                ws.append([lv["floor"], run["name"], seg["mark"], "", None, "", None, None, seg["length"], seg["status"], seg["method"]])
+            last = ws.max_row
+            ws.append([lv["floor"], run["name"], "Class total", "", None, "", None, None, f"=SUM(I{first}:I{last})", "", "Σ runs above"])
+            for c in range(1, 12):
+                ws.cell(ws.max_row, c).font = tot
+                ws.cell(ws.max_row, c).border = top
+    for col, wd in zip("ABCDEFGHIJK", (12, 18, 22, 22, 11, 44, 13, 11, 11, 16, 60)):
+        ws.column_dimensions[col].width = wd
+    for row in ws.iter_rows(min_row=2):
+        for c in (row[4], row[6], row[7], row[8]):
+            c.number_format = "0.00"
+        row[5].alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "A2"
 
 
 # --------------------------------------------------------------------- from DB
