@@ -257,3 +257,109 @@ header #crumb a { color: #fff; }
 .pv-side .amend-wrap { overflow-x: auto; }
 .pv-side a { color: #5fe0c0; }
 .pv-side .calc-t tr.subrow td { font-size: 11.5px; color: #9fb0c0; padding-top: 0; border-top: 0; }
+
+/* =====================================================================
+   CES theme - Concrete Engineering Solutions (orange #F8931F on white)
+   ===================================================================== */
+:root {
+  --brand: #f8931f; --brand2: #e07b06; --brand-ink: #9a4f00; --brand-soft: #fff4e6; --brand-line: #f6c78f;
+  --ink: #1b1d21; --muted: #646a73; --line: #e6e3de; --bg: #faf8f5; --card: #fff;
+  font: 14px/1.5 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+body { background: var(--bg); }
+.primary { background: var(--brand); border-color: var(--brand); color: #fff !important; font-weight: 600; }
+.primary:hover { background: var(--brand2); border-color: var(--brand2); }
+button:hover, .btn:hover { border-color: var(--brand); }
+a { color: var(--brand-ink); }
+
+/* sidebar + content */
+.side { position: fixed; inset: 0 auto 0 0; width: 232px; background: #fff; border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; z-index: 20; }
+.side .logo { display: block; background: #000; padding: 14px 16px; }
+.side .logo img { display: block; width: 100%; max-width: 200px; height: auto; }
+.side .appname { padding: 12px 18px 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.sidenav { display: flex; flex-direction: column; padding: 4px 10px; gap: 2px; }
+.sidenav a { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 8px; color: var(--ink); text-decoration: none; font-size: 15px; }
+.sidenav a .ic { width: 18px; text-align: center; color: var(--muted); }
+.sidenav a:hover { background: #f5f2ee; }
+.sidenav a.on { background: var(--brand-soft); color: var(--brand-ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--brand); }
+.sidenav a.on .ic { color: var(--brand); }
+.side-foot { margin-top: auto; padding: 14px 16px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.side-foot .reviewer { font-size: 12.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.side-foot .reviewer input { width: 100%; margin: 0; border: 1px solid var(--line); padding: 7px 10px; border-radius: 6px; }
+.side-foot .reviewer input:focus { outline: 2px solid var(--brand-line); border-color: var(--brand); }
+.side-foot .signout { font-size: 12.5px; color: var(--muted); }
+.topbar { margin-left: 232px; padding: 14px 28px 0; min-height: 22px; color: var(--muted); font-size: 13.5px; }
+.topbar a { color: var(--brand-ink); text-decoration: underline; }
+.page { margin-left: 232px; padding: 12px 28px 60px; max-width: none; }
+.page > * { max-width: 1440px; }
+.toast { z-index: 50; }
+@media (max-width: 900px) {
+  .side { position: static; width: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); }
+  .side .logo { padding: 8px 12px; } .side .logo img { max-width: 130px; }
+  .side .appname { display: none; } .sidenav { flex-direction: row; } .side-foot { margin: 0 0 0 auto; border: 0; flex-direction: row; align-items: center; padding: 8px 12px; }
+  .topbar, .page { margin-left: 0; }
+}
+
+/* cards, headings, steps, pills */
+.card { border-color: var(--line); border-radius: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+h1, h2, h3 { color: var(--ink); letter-spacing: -0.01em; }
+.hero h1 { font-size: 30px; }
+.pill.done { background: #e7f6ee; color: #1d7a46; }
+.pill.warn { background: #fff1de; color: #a35a00; }
+.steps .step.on, .stepper .on, #steps .on { border-color: var(--brand) !important; box-shadow: 0 0 0 1px var(--brand) inset; }
+.how li b { color: var(--brand-ink); }
+
+/* ---------- interactive take-off: light, Solvrr-style ---------- */
+#plan-view.light { background: #fff; color: var(--ink); border-color: var(--line); padding: 24px 26px; }
+#plan-view.light .pv-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+#plan-view.light .eyebrow { color: var(--brand2); font-size: 12.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+#plan-view.light .pv-h1 { font-size: 38px; line-height: 1.1; letter-spacing: -0.025em; margin: 4px 0 18px; color: var(--ink); font-weight: 700; }
+#plan-view.light .hint, #plan-view.light .small, #plan-view.light dt { color: var(--muted); }
+#plan-view.light button { background: #f6f4f1; color: var(--ink); border: 1px solid #e2ded8; border-radius: 8px; }
+#plan-view.light button:hover { border-color: var(--brand); background: #fff; }
+#plan-view.light button.primary, #plan-view.light button.on { background: var(--brand); color: #fff; border-color: var(--brand); font-weight: 600; }
+#plan-view.light .pill.amber { border: 1px solid var(--brand-line); color: var(--brand-ink); background: var(--brand-soft); padding: 8px 14px; border-radius: 8px; }
+#plan-view.light .pills { display: flex; flex-wrap: wrap; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+#plan-view.light .pills button { padding: 10px 16px; font-size: 15.5px; background: #fff; }
+#plan-view.light .pills button.on { background: var(--brand); color: #fff; }
+#plan-view.light .tabs { padding-top: 12px; }
+#plan-view.light .tabs button { padding: 9px 16px; font-size: 15px; background: #fff; }
+#plan-view.light .tabs button.on { background: var(--brand); color: #fff; }
+#plan-view.light .stats div { background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+#plan-view.light .stats b { color: var(--ink); font-size: 28px; }
+#plan-view.light .stats span { color: var(--muted); }
+#plan-view.light .pv-viewer, #plan-view.light .pv-side { background: #fff; border-color: var(--line); border-radius: 12px; }
+#plan-view.light .pv-tools { background: #fff; border-color: var(--line); }
+#plan-view.light .pv-canvas { background: #fff; }
+#plan-view.light .pv-meta { padding: 10px 0 2px; gap: 10px; flex-wrap: wrap; }
+#plan-view.light .tbl th, #plan-view.light .tbl td { border-color: var(--line); }
+#plan-view.light select, #plan-view.light input, #plan-view.light textarea { background: #fff; color: var(--ink); border: 1px solid #ddd8d1; }
+#plan-view.light .marks button.open { border-color: var(--brand); background: var(--brand-soft); }
+#plan-view.light .pv-side h3 { color: var(--ink); font-size: 22px; }
+#plan-view.light .pv-side .eyebrow { color: var(--brand2); }
+#plan-view.light .pill.done { background: #e7f6ee; color: #1d7a46; }
+#plan-view.light .pill.warn { background: #fff1de; color: #a35a00; }
+#plan-view.light .pill.ok { background: #e7f6ee; color: #1d7a46; }
+#plan-view.light .pill.bad { background: #fde8e6; color: #b3261e; }
+#plan-view.light .pv-side .calc { border-left-color: var(--brand); background: var(--brand-soft); }
+#plan-view.light .pv-side .calc-t tr.tot td { border-top-color: var(--brand); }
+#plan-view.light .pv-side .exc { border-color: var(--line); }
+#plan-view.light .pv-side .exc.open { border-color: var(--brand-line); background: #fffaf3; }
+#plan-view.light .pv-side .exc textarea { background: #fff; color: var(--ink); border-color: #ddd8d1; }
+#plan-view.light .pv-side .linkbtn { color: var(--brand-ink) !important; }
+#plan-view.light .pv-side .checks { border-bottom-color: var(--line); }
+#plan-view.light .pv-side .zonechip.on { border-color: var(--brand); }
+#plan-view.light .pv-side .gl-h { border-color: var(--line); }
+#plan-view.light .pv-side a { color: var(--brand-ink); }
+#plan-view.light .pv-side .warnline { color: #a35a00; }
+#plan-view.light .pv-side .calc-t tr.subrow td { color: var(--muted); }
+#plan-view.light #pv-tabs .badge { background: #fff; color: var(--brand-ink); border: 1px solid var(--brand-line); }
+#plan-view.light #pv-tabs button.on .badge { background: #fff; color: var(--brand-ink); }
+.pbar-fill { background: linear-gradient(90deg, #f8931f, #f6b04f); }
+.seg button.on { background: var(--brand); color: #fff; }
+.gl-cand { border-left-color: var(--brand); }
+#pv-svg g.held text { paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.pv-side .taxon, .taxon { display: inline-block; font-size: 11.5px; font-weight: 600; color: var(--brand-ink); background: var(--brand-soft); border: 1px solid var(--brand-line); border-radius: 6px; padding: 1px 7px; margin: 2px 0 4px; }
+.tbl.gl.reg td { vertical-align: top; }
+#plan-view.light .pv-side .exc.ai { border-color: #c7b8f5; background: #f8f5ff; }

@@ -191,3 +191,23 @@ class GlossaryTerm(SQLModel, table=True):
     history: list = Field(default_factory=list, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+
+class RegistryEntry(SQLModel, table=True):
+    """Learning registry entry (requirement R-xxx or rule L-xxx). Decisions append to history;
+    approval and release are separate; nothing here trains a model."""
+    id: str = Field(primary_key=True)
+    kind: str = "rule"                    # requirement | rule
+    category: str = ""
+    title: str = ""
+    rule: str = ""
+    status: str = "proposed"              # proposed | approved | user_directed | needs_revision | rejected
+    revision: int = 1
+    decision_ref: str = ""
+    app: str = ""                         # implemented | partial | not_yet | implemented_optional
+    how: str = ""
+    layer: str = ""
+    version: int = 1
+    updated_by: str = ""
+    history: list = Field(default_factory=list, sa_column=Column(JSON))
+    updated_at: datetime = Field(default_factory=now)

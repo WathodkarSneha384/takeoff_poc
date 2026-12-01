@@ -65,6 +65,9 @@ def save_snapshot(s: Session, pid: int, floor: str, reviewer: str = "", sign: bo
     rv = data["sheet"]
     if sign and rv.get("drawing_number") and not rv.get("confirmed_current"):
         raise SignOffBlocked(f"Confirm the issued revision ({rv.get('drawing_number')} Rev {rv.get('revision') or '?'}) before signing off.")
+    held_open = [h for h in (data.get("drawing") or {}).get("held") or [] if h.get("open")]
+    if sign and held_open:
+        raise SignOffBlocked(f"{len(held_open)} held zone(s) still need a decision (Held zones tab) before signing off.")
     if sign:
         data["signed_by"], data["signed_at"] = reviewer, datetime.now(timezone.utc).isoformat(timespec="seconds")
     raw = json.dumps(data, sort_keys=True, default=str).encode()

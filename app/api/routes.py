@@ -439,6 +439,10 @@ def resolve(pid: int, body: ResolveIn, s: Session = DB) -> dict:
     reason = (body.reason or "").strip()
     if not reason and body.action.startswith("exception_") and isinstance(body.value, str):
         reason = body.value.strip()          # the column exception's own note is its reason
+    if body.action == "held_decide":
+        if not reason:
+            raise HTTPException(400, "Give a reason or drawing reference for this decision")
+        body.value = {**(body.value or {}), "reason": reason}
     if body.action in DECISION_ACTIONS and body.item_id and not reason:
         raise HTTPException(400, "Give a reason or drawing reference for this decision")
     it = s.get(TakeoffItem, body.item_id) if body.item_id else None
@@ -777,6 +781,11 @@ def level_drawing(pid: int, floor: str, s: Session = DB) -> dict:
                      "client": cols_client or None},
             "revision": lvinfo.get("revision", {}), "pours": lvinfo.get("pours", {"count": 1}), "uno": lvinfo.get("uno"),
             "amendments": lvinfo.get("amendments", []),
+            "ai": __import__("app.review.explain", fromlist=["ai_status"]).ai_status(s.get(Project, pid)),
+            "held": __import__("app.review.levels", fromlist=["held_zones"]).held_zones(
+                [sh for sh in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor,
+                                                        Sheet.review_status != "n/a")).all()],
+                ((s.get(Project, pid).level_settings or {}).get(floor) or {})),
             "has_client": bool(checks), "runs": misc, "walls": walls, "wall_candidates": wall_cands,
             "client_misc": client_misc}
 
@@ -998,6 +1007,64 @@ def glossary_edit(tid: int, body: TermIn, s: Session = DB) -> dict:
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(409, str(e))
+
+
+class RegistryDecisionIn(BaseModel):
+    reviewer: str
+    decision: str
+    reason: str
+    version: int
+    wording: Optional[str] = None
+
+
+class AiConsentIn(BaseModel):
+    reviewer: str
+    allowed: bool
+    note: str = ""
+
+
+@router.post("/projects/{pid}/ai-consent")
+def ai_consent(pid: int, body: AiConsentIn, s: Session = DB) -> dict:
+    """Allow (or withdraw) AI interpretation for one tender - it sends drawing crops to the AI provider."""
+    from app.review.explain import set_consent
+    if not body.reviewer.strip():
+        raise HTTPException(400, "Your name is needed")
+    _get(s, Project, pid)
+    return set_consent(s, pid, body.reviewer, body.allowed, body.note)
+
+
+@router.post("/projects/{pid}/levels/{floor}/held/{hid}/explain")
+def held_explain(pid: int, floor: str, hid: str, s: Session = DB) -> dict:
+    from app.review.explain import explain_held
+    try:
+        return explain_held(s, pid, floor, hid)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except Exception as e:  # noqa: BLE001 - provider errors reported, nothing else changes
+        body = getattr(getattr(e, "response", None), "text", "") or ""
+        raise HTTPException(502, f"AI call failed: {str(e)[:150]} {body[:200]}")
+
+
+@router.get("/registry")
+def registry_list(s: Session = DB) -> dict:
+    """The learning registry: requirements, rules (with status, revision, history), categories and tests."""
+    from app.review.registry import listing
+    return listing(s)
+
+
+@router.post("/registry/{rid}/decide")
+def registry_decide(rid: str, body: RegistryDecisionIn, s: Session = DB) -> dict:
+    from app.review.registry import decide
+    try:
+        return decide(s, rid, body.reviewer, body.decision, body.reason, body.version, body.wording)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    except PermissionError as e:
+        raise HTTPException(409, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @router.get("/ces-rules")

@@ -74,6 +74,8 @@ class SheetMeasure:
     sheet_info: dict = field(default_factory=dict)      # drawing number, revision, issue status
     uno: dict = field(default_factory=dict)             # 'unless noted otherwise' defaults read first
     beams: list[dict] = field(default_factory=list)
+    profiles: list[dict] = field(default_factory=list)  # leader-linked hexagons held for profile review
+    stairs: list[dict] = field(default_factory=list)    # stair graphics / labels held for review (no deduction)
 
     @property
     def included_m2(self) -> float:
@@ -233,6 +235,140 @@ def thickness_tags(pg, drawings) -> list[dict]:
         c = ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)
         if not any(math.hypot(c[0] - o["x"], c[1] - o["y"]) < 3 for o in out):
             out.append({"t": num[0][4], "kind": kind, "x": c[0], "y": c[1], "text": " ".join(w[4] for w in ws)})
+    return out
+
+
+def leader_links(drawings, tags) -> None:
+    """Registry L-037 rev 2: a thickness hexagon joined by a leader line to a dot points at a
+    profile (fold, band, beam, step ...), not at the slab it sits in. Mark such tags with the
+    leader end so they are held for profile review instead of setting a slab zone's thickness."""
+    dots = []
+    for p in drawings:
+        it, r = p["items"], p["rect"]
+        if p.get("fill") is not None and it and all(i[0] == "c" for i in it) and 0.8 < r.width < 7 and 0.8 < r.height < 7:
+            dots.append(((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))
+    if not dots:
+        return
+    segs = [(i[1], i[2]) for p in drawings for i in p["items"] if i[0] == "l"]
+    for t in tags:
+        cx, cy = t["x"], t["y"]
+        best = None
+        for a, b in segs:
+            L = math.hypot(a.x - b.x, a.y - b.y)
+            if L < 6:
+                continue
+            for e, o in ((a, b), (b, a)):
+                de = math.hypot(e.x - cx, e.y - cy)
+                if 7 <= de <= 16 and math.hypot(o.x - cx, o.y - cy) > de + 5:
+                    d = min(math.hypot(o.x - qx, o.y - qy) for qx, qy in dots)
+                    if d < 2.5 and (best is None or L > best[0]):
+                        best = (L, o.x, o.y)
+        if best:
+            t["leader"] = {"to": [round(best[1], 1), round(best[2], 1)], "length_pt": round(best[0], 1)}
+
+
+def step_depth_tags(pg, tags, dflt) -> None:
+    """A hexagon whose value equals the UNO slab plus a nearby setdown (e.g. 250 + 1480 = 1730
+    next to '-1480') gives the depth at a step or fold, not a slab thickness: held for profile review."""
+    try:
+        base = int(dflt)
+    except (TypeError, ValueError):
+        return
+    sets = [((w[0] + w[2]) / 2, (w[1] + w[3]) / 2, int(w[4][1:])) for w in pg.get_text("words")
+            if re.fullmatch(r"-\d{2,4}", w[4])]
+    for t in tags:
+        if t.get("leader") or t["kind"] != "pt":
+            continue
+        v = int(t["t"])
+        # deep steps only: a 300 next to a -50 wet-area setdown is still a genuine 300 slab
+        hit = [d for x, y, d in sets if d >= 150 and math.hypot(x - t["x"], y - t["y"]) < 90 and abs(base + d - v) <= 10]
+        if hit:
+            t["step_depth"] = {"uno": base, "setdown": hit[0]}
+
+
+def _tread_groups(drawings, scale_n, box=None):
+    from collections import defaultdict
+    mpp = 0.0254/72*scale_n
+    segs=[]
+    for p in drawings:
+        if (p.get("width") or 0) > 1.2: continue
+        for it in p["items"]:
+            if it[0]!="l": continue
+            a,b=it[1],it[2]; L=math.hypot(a.x-b.x,a.y-b.y)
+            if not (0.7 <= L*mpp <= 3.0): continue
+            if box and not (box.contains(a) and box.contains(b)): continue
+            ang=round(math.degrees(math.atan2(b.y-a.y,b.x-a.x))%180)
+            segs.append((ang,L,a,b))
+    groups=[]
+    byang=defaultdict(list)
+    for s in segs: byang[s[0]//3].append(s)
+    for k,ss in byang.items():
+        ang=math.radians(ss[0][0]); nx,ny=-math.sin(ang),math.cos(ang); tx,ty=math.cos(ang),math.sin(ang)
+        # project: offset along normal, center along tangent
+        pts=[]
+        for s in ss:
+            a,b=s[2],s[3]; mx,my=(a.x+b.x)/2,(a.y+b.y)/2
+            pts.append((mx*nx+my*ny, mx*tx+my*ty, s))
+        pts.sort(key=lambda q:(round(q[1]/10),q[0]))
+        # cluster: same tangent centre (within 15% L), similar length, spacing 0.2-0.4 m
+        used=set()
+        for i,(o,c,s) in enumerate(pts):
+            if i in used: continue
+            run=[(o,c,s)]
+            for j in range(i+1,len(pts)):
+                if j in used: continue
+                o2,c2,s2=pts[j]
+                last=run[-1]
+                gap=(o2-last[0])*mpp
+                if abs(c2-c)*mpp<0.15 and abs(s2[1]-s[1])/s[1]<0.12 and 0.2<=gap<=0.40:
+                    run.append(pts[j]); used.add(j)
+            if len(run)>=5:
+                gaps=[(run[k+1][0]-run[k][0])*mpp for k in range(len(run)-1)]
+                if max(gaps)-min(gaps)<0.06:
+                    xs=[v for r in run for v in (r[2][2].x,r[2][3].x)]; ys=[v for r in run for v in (r[2][2].y,r[2][3].y)]
+                    groups.append({"rect":fitz.Rect(min(xs),min(ys),max(xs),max(ys)),"treads":len(run),"going_m":round(sum(gaps)/len(gaps),3),"width_m":round(s[1]*mpp,2)})
+    # merge overlapping groups
+    out=[]
+    for g in sorted(groups,key=lambda g:-g["treads"]):
+        if any(g["rect"].intersects(o["rect"]) for o in out): continue
+        out.append(g)
+    return out
+
+
+def stair_candidates(pg, drawings, scale_n, box) -> list[dict]:
+    """Registry L-025 rev 2: recognise a stair by its graphic first (5+ parallel treads of equal
+    length at a regular 0.2-0.4 m going). One record per stair: a nearby 'STAIR 05' label is kept
+    as supporting evidence, not a second record. A label with no supported graphic becomes a
+    clearly flagged text-only fallback. Nothing is deducted - each stair is a held zone (L-039/L-040)."""
+    groups = _tread_groups(drawings, scale_n, box)
+    words = pg.get_text("words")
+    labels = []
+    for i, w in enumerate(words):
+        if w[4].upper() in ("STAIR", "STAIRS"):
+            nxt = next((x[4] for x in words[i + 1:i + 3] if re.fullmatch(r"\d{1,3}[A-Z]?", x[4])), "")
+            lab = f"STAIR {nxt}".strip()
+            c = fitz.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)
+            if box is None or box.contains(c):
+                labels.append((lab, c))
+    out, used = [], set()
+    for g in groups:
+        r = g["rect"]
+        cen = fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+        near = sorted(((math.hypot(c.x - cen.x, c.y - cen.y), i) for i, (lab, c) in enumerate(labels) if i not in used),
+                      key=lambda q: q[0])
+        lab = ""
+        if near and near[0][0] < 120:
+            used.add(near[0][1])
+            lab = labels[near[0][1]][0]
+        out.append({"cue": "graphic", "label": lab, "rect": [r.x0, r.y0, r.x1, r.y1], "treads": g["treads"],
+                    "going_m": g["going_m"], "width_m": g["width_m"], "point": [cen.x, cen.y]})
+    seen = set()
+    for i, (lab, c) in enumerate(labels):
+        if i in used or lab in seen:
+            continue
+        seen.add(lab)
+        out.append({"cue": "text_only", "label": lab, "rect": [c.x - 25, c.y - 25, c.x + 25, c.y + 25],
+                    "point": [c.x, c.y]})
     return out
 
 
@@ -791,7 +927,11 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
     dflt = uno["slab"]["thickness"] if uno["slab"] else ""
     if _KEEP is not None:
         _KEEP.update(full=full, m=m, S=S, mpp=mpp, box=(y0, y1, x0, x1))
-    tags = thickness_tags(pg, drawings)
+    all_tags = thickness_tags(pg, drawings)
+    leader_links(drawings, all_tags)
+    step_depth_tags(pg, all_tags, dflt)
+    # only standalone hexagons that read as a slab thickness set a zone's thickness
+    tags = [t for t in all_tags if not t.get("leader") and not t.get("step_depth")]
     words = pg.get_text("words")
     cell_tags: dict[int, list] = {}
     for t in tags:
@@ -845,11 +985,25 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             kind = "default"
         zones.append(Zone(id=cid, area_m2=round(float(areas[cid]), 2), thickness=thk, tag=tag, kind=kind,
                           include=include, reason=reason, cells=[cid]))
-    # combine all default zones into one; keep tagged/excluded zones separate (but merge same-tag neighbours)
+    # combine touching default zones; keep tagged/excluded zones separate (but merge same-tag neighbours).
+    # Disconnected regions stay separate records (registry L-034 / L-038).
+    sub_ = full[y0:y1, x0:x1]
+    touch = set()
+    for a_, b_ in ((sub_[:, :-1], sub_[:, 1:]), (sub_[:-1, :], sub_[1:, :])):
+        mk = (a_ != b_) & (a_ > 0) & (b_ > 0)
+        if mk.any():
+            pr = np.unique(np.stack([a_[mk], b_[mk]], 1), axis=0)
+            touch.update((int(u), int(v)) for u, v in pr)
+            touch.update((int(v), int(u)) for u, v in pr)
+
+    def _touches(c1, c2):
+        return any((u, v) in touch for u in c1 for v in c2)
+
     merged: list[Zone] = []
     for z in zones:
         same = next((y for y in merged if y.kind == z.kind and y.thickness == z.thickness and y.include == z.include
-                     and (z.kind in ("default",) or y.tag == z.tag) and y.reason == z.reason), None)
+                     and (z.kind in ("default",) or y.tag == z.tag) and y.reason == z.reason
+                     and _touches(y.cells, z.cells)), None)
         if same and (z.kind == "default" or z.kind in ("excluded", "rc")):
             same.area_m2 = round(same.area_m2 + z.area_m2, 2)
             same.cells += z.cells
@@ -883,7 +1037,12 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             if 0 <= int(c["y"] * S) < H and 0 <= int(c["x"] * S) < W]
     res = SheetMeasure(ok=True, scale=n, default_thk=dflt, zones=merged, openings_m2=round(openings, 2),
                        columns=cols, walls=wall_candidates(pg, drawings, mpp), edge_m=round(edge, 2),
-                       concrete_colour=concrete, runs=runs, beams=beams, sheet_info=title_block(pg), uno=uno)
+                       concrete_colour=concrete, runs=runs, beams=beams, sheet_info=title_block(pg), uno=uno,
+                       profiles=[{**t, "point": (t.get("leader") or {}).get("to") or [t["x"], t["y"]],
+                                  "cue": "leader" if t.get("leader") else "step_depth"} for t in all_tags
+                                 if (t.get("leader") or t.get("step_depth"))
+                                 and plan_box.contains(fitz.Point(t["x"], t["y"]))],
+                       stairs=stair_candidates(pg, drawings, n, plan_box))
     if not dflt:
         res.notes.append("No slab UNO found on the sheet (e.g. '250 POST TENSIONED SLAB UNO') - untagged areas have no thickness")
     if overlay_path:
@@ -891,10 +1050,41 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             _overlay(pg, full, merged, cols, overlay_path)
             res.overlay_png = overlay_path
             _geometry.runs = runs + beams
+            _geometry.held = held_features(res)
             _geometry(pg, full, merged, cols, n, overlay_path)
         except Exception as exc:  # overlay is a convenience only
             res.notes.append(f"overlay not drawn: {exc}")
     return res
+
+
+def held_features(res) -> list[dict]:
+    """Held zones (registry L-039): features that need a reference, boundary or level check before
+    they can affect a quantity. Stable IDs from kind + position, so a re-read updates the same entry."""
+    out = []
+    for t in res.profiles:
+        x, y = t["point"]
+        why = (f"Hexagon {t['text']} is joined by a leader to a point - it describes a profile there (fold, band, beam, step), "
+               "not the slab it sits in." if t["cue"] == "leader" else
+               f"Hexagon {t['text']} equals the UNO slab ({t['step_depth']['uno']}) plus the nearby setdown "
+               f"(-{t['step_depth']['setdown']}) - it reads as the depth at a step or fold, not a slab thickness.")
+        out.append({"id": f"P-{round(t['x'])}-{round(t['y'])}", "kind": "profile", "category": "CAT-THICK",
+                    "subtype": "leader-linked hexagon" if t["cue"] == "leader" else "step depth hexagon",
+                    "label": t["text"], "cue": t["cue"], "point": [x, y], "tag_point": [t["x"], t["y"]],
+                    "rect": [x - 12, y - 12, x + 12, y + 12], "why": why,
+                    "check": "Trace the leader / step to its target and open the referenced section; classify as fold, band, "
+                             "beam or other profile. No slab area is taken from this tag."})
+    for st in res.stairs:
+        x, y = st["point"]
+        lab = st.get("label") or "stair"
+        why = (f"Stair graphic: {st['treads']} treads at {st['going_m']} m going, {st['width_m']} m wide"
+               + (f", labelled {lab}" if st.get("label") else "") + "." if st["cue"] == "graphic" else
+               f"'{lab}' is printed here but no stair graphic was recognised - text-only fallback, needs review.")
+        out.append({"id": f"S-{round(x)}-{round(y)}", "kind": "stair", "category": "CAT-STAIR",
+                    "subtype": "stair (graphic)" if st["cue"] == "graphic" else "stair (text only)",
+                    "label": lab, "cue": st["cue"], "point": [x, y], "rect": st["rect"], "why": why,
+                    "check": "Verify flight, landing and opening boundaries and their levels in the section before any "
+                             "deduction; check overlaps with adjoining slab or profile. No area is deducted until signed off."})
+    return out
 
 
 def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
@@ -983,8 +1173,15 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
         runs.append({"kind": r["kind"], "size": r["size"], "length_m": r["length_m"], "line": pts, "lines": many,
                      "method": r.get("method", ""),
                      "label": [round(lp.x, 1), round(lp.y, 1)], "found": r["found"], "idx": i})
+    held = []
+    for h in getattr(_geometry, "held", []):
+        pt = fitz.Point(*h["point"]) * M
+        rr = fitz.Rect(*h["rect"]) * M if h.get("rect") else None
+        held.append({**{k: v for k, v in h.items() if k not in ("point", "rect")},
+                     "point": [round(pt.x, 1), round(pt.y, 1)],
+                     "rect": [round(rr.x0, 1), round(rr.y0, 1), round(rr.x1, 1), round(rr.y1, 1)] if rr else None})
     geo = {"width": pg.rect.width, "height": pg.rect.height, "scale": scale, "image": clean.name,
-           "zones": out, "columns": colmarks, "runs": runs}
+           "zones": out, "columns": colmarks, "runs": runs, "held": held}
     base.with_suffix(".json").write_text(json.dumps(geo))
 
 

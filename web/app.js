@@ -42,7 +42,7 @@ try { $("#reviewer").value = localStorage.getItem("reviewer") || ""; } catch {}
 // ---------------------------------------------------------------- home
 async function goHome() {
   clearInterval(S.poll);
-  $("#project").hidden = true; $("#glossary").hidden = true; $("#home").hidden = false; $("#crumb").textContent = "";
+  $("#project").hidden = true; $("#glossary").hidden = true; $("#home").hidden = false; $("#crumb").textContent = ""; navOn("nav-tenders");
   history.replaceState(null, "", "#");
   const list = await api("/projects");
   $("#project-list").innerHTML = list.length ? list.map((p) =>
@@ -74,7 +74,8 @@ async function refresh(id = S.project.id) {
   const data = await api(`/projects/${id}`);
   S.project = data.project; S.drawings = data.drawings;
   S.levels = S.drawings.length && !S.drawings.some(busy) ? await api(`/projects/${id}/levels`) : null;
-  $("#crumb").textContent = `/ ${S.project.name}${S.project.tender_ref ? " · " + S.project.tender_ref : ""}`;
+  $("#crumb").innerHTML = `<a href="#" onclick="goHome();return false;">Back to tenders</a> &nbsp;/&nbsp; ${esc(S.project.name)}${S.project.tender_ref ? " · " + esc(S.project.tender_ref) : ""}`;
+  navOn("nav-tenders");
   // stepper state
   const sum = S.levels?.summary;
   const marks = { 1: true, 2: S.drawings.length && !S.drawings.some(busy), 3: sum && sum.levels && !sum.needs_check && !sum.ready };
@@ -498,7 +499,7 @@ window.openPlan = async (floor, quiet) => {
   } catch { return; }
   PV.level = S.levels?.levels.find((x) => x.floor === floor);
   const firstTab = PV.data.main_row && PV.data.rows.some((r) => r.row === PV.data.main_row) ? PV.data.main_row : "All";
-  PV.tab = PV.tab && (["All", "Columns", "Miscellaneous", "Symbol review"].includes(PV.tab) || PV.data.rows.some((r) => r.row === PV.tab)) ? PV.tab : firstTab;
+  PV.tab = PV.tab && (["All", "Columns", "Miscellaneous", "Symbol review", "Held zones"].includes(PV.tab) || PV.data.rows.some((r) => r.row === PV.tab)) ? PV.tab : firstTab;
   if (PV.floor !== floor) { PV.tab = firstTab; PV.sel = null; PV.selSym = null; PV.selCol = null; }
   PV.floor = floor;
   $("#plan-view").hidden = false;
@@ -556,8 +557,10 @@ function renderPlanChrome() {
   renderPlanMeta();
   const slabRows = d.rows.map((r) => r.row).filter((r) => r !== "Left out")
     .sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0) || a.localeCompare(b));
-  const tabs = [...slabRows, ...(d.rows.some((r) => r.row === "Left out") ? ["Left out"] : []), "All", "Miscellaneous", "Columns", "Symbol review"];
+  const tabs = [...slabRows, ...(d.rows.some((r) => r.row === "Left out") ? ["Left out"] : []), "All", "Miscellaneous",
+    ...((d.held || []).length ? ["Held zones"] : []), "Columns", "Symbol review"];
   const openIn = (t) => t === "Miscellaneous" ? new Set((d.runs || []).filter((r) => !r.decided).map((r) => r.item_id)).size
+    : t === "Held zones" ? (d.held || []).filter((h) => h.open).length
     : t === "All" || t === "Columns" || t === "Symbol review" ? 0 : d.zones.filter((z) => z.row === t && !z.decided).length;
   $("#pv-tabs").innerHTML = tabs.map((t) => { const n = openIn(t); return `<button class="${t === PV.tab ? "on" : ""}" onclick="pvTab('${esc(t)}')">${esc(tabLabel(t))}${n ? ` <span class="badge" title="${n} open check${n > 1 ? "s" : ""}">${n}</span>` : ""}</button>`; }).join("");
   let measured, client, unit = "m²", label = PV.tab;
@@ -575,6 +578,7 @@ function renderPlanChrome() {
   if (PV.tab === "Miscellaneous") { renderMiscStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Columns") { renderColumnStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Symbol review") { renderSymbolStats(); renderMarks(); renderPlanDetail(); return; }
+  if (PV.tab === "Held zones") { renderHeldStats(); renderMarks(); renderPlanDetail(); return; }
   const diff = client != null ? measured - client : null;
   const pct = client ? ` (${diff >= 0 ? "+" : ""}${fmt((diff / client) * 100, 1)}%)` : "";
   $("#pv-stats").innerHTML = `<div><b>${fmt(measured, unit === "nos" ? 0 : 2)} ${unit}</b><span>Traced area (from the drawing)</span></div>
@@ -619,7 +623,7 @@ const isRowTab = (t) => !!PV.data && PV.data.rows.some((r) => r.row === t);
 window.pvTab = (t) => {
   if (t === "Column inset") t = "Columns";
   if (!PV.data) return;
-  PV.tab = t; PV.selCol = null; PV.selSym = null; PV.iso = false; PV.selDed = null;
+  PV.tab = t; PV.selCol = null; PV.selSym = null; PV.iso = false; PV.selDed = null; PV.selHeld = null; PV.isoHeld = false;
   if (isRowTab(t)) {
     const zs = PV.data.zones.filter((z) => z.row === t && inPour(z)).sort((a, b) => b.area_m2 - a.area_m2);
     PV.sel = zs[0]?.mark || null;
@@ -659,7 +663,7 @@ window.drawPlan = () => {
   const rowFocus = isRowTab(PV.tab) || iso;
   for (const z of d.zones) {
     const col = rowColour(z.row);
-    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || !inTab(z);
+    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || !inTab(z);
     const path = z.polys.map((p) => "M" + p.map((q) => q.join(",")).join("L") + "Z").join("");
     if (rowFocus && dim) {        // other rows: just a faint outline so the selected row stands out
       h += `<path class="z faint" d="${path}" fill-rule="evenodd" onclick="pvSelect('${z.mark}')"><title>${z.mark} ${esc(z.row)} ${fmt(z.area_m2)} m²</title></path>`;
@@ -697,6 +701,18 @@ window.drawPlan = () => {
     const col = c.kind === "transfer" ? "#8a2be2" : c.kind === "under" ? "#9aa0a6" : "#1f5fbf";
     h += `<circle class="col" cx="${c.x}" cy="${c.y}" r="${PV.selCol === c.label ? 16 : 12}" stroke="${col}" ${c.kind === "under" ? 'stroke-dasharray="4 3"' : ""}><title>${esc(c.label)} ${c.kind}</title></circle>`;
   }
+  const heldTab = PV.tab === "Held zones";
+  for (const hz of d.held || []) {
+    const on = PV.selHeld === hz.id;
+    if (!(heldTab || on) || (PV.selHeld && !on && PV.isoHeld)) continue;
+    const [x0, y0, x1, y1] = hz.rect || [hz.point[0] - 12, hz.point[1] - 12, hz.point[0] + 12, hz.point[1] + 12];
+    const col = !hz.open ? "#6b7280" : hz.kind === "stair" ? "#7c3aed" : "#e07b06";
+    h += `<g class="held ${on ? "on" : ""}" style="cursor:pointer" onclick="pvSelectHeld('${hz.id}')">
+      <rect x="${Math.min(x0, x1) - 3}" y="${Math.min(y0, y1) - 3}" width="${Math.abs(x1 - x0) + 6}" height="${Math.abs(y1 - y0) + 6}" rx="4"
+        fill="${col}" fill-opacity="${on ? .22 : .1}" stroke="${col}" stroke-width="${on ? 4 : 2.5}" stroke-dasharray="7 4"/>
+      <text x="${Math.min(x0, x1)}" y="${Math.min(y0, y1) - 7}" font-size="12" font-weight="700" fill="${col}">${esc(hz.kind === "stair" ? hz.label || "Stair" : "Profile " + hz.label)}${hz.open ? " · held" : ""}</text>
+      <title>${esc(hz.subtype)} - ${hz.open ? "held for review, no quantity" : esc(hz.decision)}</title></g>`;
+  }
   for (const m of PV.symbols || []) {
     const col = SYM[m.status]?.[1] || "#d97706", sel = PV.selSym === m.id, r = sel ? 15 : 11;
     const linked = m.target && (m.target === `zone:${PV.sel}` || m.target.startsWith(`deduction:${PV.sel}-`) || m.target === `run:${PV.sel}`);
@@ -733,6 +749,7 @@ window.pvSelectCol = (label) => {
 function renderPlanDetail() {
   const d = PV.data, box = $("#pv-detail");
   if (PV.showAmend && (d.amendments || []).length) { box.innerHTML = amendPanel(d.amendments.slice(-1)[0]); return; }
+  if (PV.tab === "Held zones" || PV.selHeld) { box.innerHTML = heldPanel(); return; }
   if (PV.selCol) {
     const c = d.columns.find((x) => x.label === PV.selCol);
     box.innerHTML = `<h3>Column ${esc(c.label)}</h3><dl class="kv"><dt>Type</dt><dd>${{ column: "Concrete column (counted in Cols)", transfer: "Transfer column (TCols)", under: "Under only - belongs to the level below, not counted", steel: "Steel column" }[c.kind] || c.kind}</dd>
@@ -1235,12 +1252,14 @@ async function openGlossary() {
   GL.back = S.project && !$("#project").hidden ? S.project.id : null;
   $("#home").hidden = true; $("#project").hidden = true; $("#glossary").hidden = false;
   $("#crumb").innerHTML = GL.back ? `<a href="#" onclick="openProject(${GL.back});return false;">← back to ${esc(S.project.name)}</a>` : "";
+  navOn("nav-glossary");
   history.replaceState(null, "", "#glossary");
   await loadGlossary();
 }
 async function loadGlossary() {
   const pid = S.project?.id;
   GL.data = await api(`/glossary/terms${pid ? `?project_id=${pid}` : ""}`);
+  GL.reg = await api(`/registry`).catch(() => null);
   $("#gl-tender").textContent = pid ? `This tender: ${S.project.name}` : "Open a tender to see what its drawings say";
   renderGlossary();
 }
@@ -1291,6 +1310,7 @@ function renderGlossary() {
         : `<table class="tbl gl"><thead><tr><th>As written on the drawing</th><th>Type</th><th>Where</th><th>How it was used</th></tr></thead><tbody>
         ${rows.map((x) => `<tr><td><b>${esc(x.term)}</b></td><td>${esc(x.kind)}</td><td class="small">${esc(x.where)}</td><td>${esc(x.how_used)}</td></tr>`).join("")}</tbody></table>`}`);
   }
+  if (f === "registry") out.push(registryHtml());
   if ((f === "all" || f === "pending") && (d.rejected || []).length) {
     out.push(`<details><summary class="small">Rejected interpretations (${d.rejected.length}) - kept for audit, never used</summary>
       <table class="tbl gl"><tbody>${d.rejected.map((t) => `<tr><td><b>${esc(t.term)}</b></td><td>${esc(t.meaning)}</td><td class="small">${esc(t.updated_by)} · ${esc(t.rationale)}</td></tr>`).join("")}</tbody></table></details>`);
@@ -1408,9 +1428,11 @@ function zoneInspector(z, inRow) {
   const d = PV.data, [es, ec, en] = evState(z), deds = z.deductions || [];
   const gross = z.gross_m2 ?? z.area_m2;
   z._why = zoneCheck(z);
-  const dedRows = deds.length ? deds.map((dd) => `<tr class="${PV.selDed === dd.id ? "on" : ""}" onclick="pvSelDed('${dd.id}')" style="cursor:pointer"><td>− ${dd.id}</td><td class="num">${fmt(dd.area_m2, 2)}</td><td class="small">opening · edge ${fmt(dd.perimeter_m, 2)} m</td></tr>`).join("")
+  const dedRows = deds.length ? deds.map((dd) => `<tr class="${PV.selDed === dd.id ? "on" : ""}" onclick="pvSelDed('${dd.id}')" style="cursor:pointer"><td>− ${dd.id}</td><td class="num">${fmt(dd.area_m2, 2)}</td><td class="small">CAT-OPEN · edge ${fmt(dd.perimeter_m, 2)} m</td></tr>`).join("")
     : (z.deductions_m2 ? `<tr><td>− openings (${z.openings})</td><td class="num">${fmt(z.deductions_m2, 2)}</td><td class="small">re-read the drawing for IDs</td></tr>` : `<tr><td class="small" colspan="3">No deductions inside this zone</td></tr>`);
+  const [tc, ts] = taxon(z);
   return `${inRow ? "" : `<div class="eyebrow">${esc(tabLabel(z.row))}${z.pour ? ` · Pour ${z.pour}` : ""}</div>`}
+    <div class="taxon">${esc(tc)} › ${esc(ts)}</div>
     <h3>${z.mark} · ${esc(z.location || "zone")}</h3><div class="big">${fmt(z.area_m2, 2)} m² <span class="small">net</span></div>
     <table class="tbl small calc-t"><tbody>
       <tr><td>Gross outline</td><td class="num">${fmt(gross, 2)}</td><td class="small">m²</td></tr>${dedRows}
@@ -1438,7 +1460,8 @@ function runInspector(run) {
   run._why = run.kind === "fold" ? [`Fold class F${esc(run.size)} from the setdown label.`, "Confirm the profile in the section and the run ends (face / centreline)."]
     : run.kind === "cj" ? ["Construction joint line found next to a 'C.J' label.", "Confirm it is a pour joint in this scope and not reference only."]
     : ["A deep tag was read as a beam/band.", "Confirm W × D order, the beam ends and that it is not already in the band-beam slab."];
-  return `<div class="eyebrow">Miscellaneous${run.pour ? ` · Pour ${run.pour}` : ""}</div>
+  const [rc_, rs_] = taxon(run);
+  return `<div class="eyebrow">Miscellaneous${run.pour ? ` · Pour ${run.pour}` : ""}</div><div class="taxon">${esc(rc_)} › ${esc(rs_)}</div>
     <h3>${run.mark} · ${esc(runName(run))}</h3><div class="big">${fmt(run.length_m, 2)} m</div>
     <table class="tbl small calc-t"><tbody>${parts.map((x) => `<tr class="${x.mark === run.mark ? "on" : ""}" onclick="pvSelectRun('${x.mark}', false)" style="cursor:pointer"><td>${x.mark}</td><td class="num">${fmt(x.length_m, 2)}</td><td class="small">m</td></tr>`).join("")}
       <tr class="tot"><td>${run.kind === "cj" ? "All joints" : "Class total"}</td><td class="num"><b>${fmt(run.item_total, 2)}</b></td><td class="small">m</td></tr></tbody></table>
@@ -1508,3 +1531,145 @@ function amendPanel(a) {
     ${zl.length ? zl.map((z) => `<button class="zonechip" ${z.mark ? `onclick="PV.showAmend=false;pvSelect('${z.mark}', true)"` : "disabled"}><b>${esc(z.mark || z.old_mark)}</b> ${esc(z.change)}${z.why ? " · " + esc(z.why) : ""} · ${fmt(z.old, 2)} → ${fmt(z.new, 2)} m²</button>`).join("") : `<p class="hint">No zone changed - every slab decision was carried forward.</p>`}
     <p class="hint" style="margin-top:10px">Next: decide the reopened checks, confirm the issued revision, then sign off a new snapshot. The Rev ${esc(a.old_revision)} snapshot stays for audit.</p>`;
 }
+
+function navOn(id) { document.querySelectorAll(".sidenav a").forEach((a) => a.classList.toggle("on", a.id === id)); }
+
+
+// ---------------------------------------------------------------- held zones (registry L-037 rev 2, L-025, L-039, L-040)
+const HELD_CLASS = { profile: ["Fold", "Step", "Band / band beam", "Beam", "Downturn", "Thickened slab", "Other profile"],
+  stair: ["Stair - flight and landing verified", "Stair - opening only", "Ramp, not a stair"] };
+window.pvSelectHeld = (id) => {
+  PV.selHeld = id; PV.isoHeld = true; PV.sel = null; PV.selCol = null; PV.selSym = null; PV.iso = false;
+  PV.tab = "Held zones";
+  const hz = (PV.data.held || []).find((x) => x.id === id);
+  renderPlanChrome(); drawPlan(); pvCentre(hz && hz.point);
+};
+function renderHeldStats() {
+  const hs = PV.data.held || [], open = hs.filter((h) => h.open);
+  $("#pv-stats").innerHTML = `<div><b>${hs.length}</b><span>Held zones (stairs, profile tags)</span></div>
+    <div><b>${open.length}</b><span>Still to review</span></div>
+    <div><b>0 m²</b><span>Added or deducted by held zones</span></div>`;
+  $("#pv-tabname").textContent = "Held zones";
+}
+function heldPanel() {
+  const hs = PV.data.held || [];
+  const hz = hs.find((x) => x.id === PV.selHeld);
+  const list = `<div class="sub">Held zones <span class="pill ${hs.some((h) => h.open) ? "warn" : "done"}">${hs.filter((h) => h.open).length} open</span></div>
+    ${hs.map((h) => `<button class="zonechip ${PV.selHeld === h.id ? "on" : ""}" onclick="pvSelectHeld('${h.id}')"><b>${esc(h.kind === "stair" ? h.label || "Stair" : "Profile " + h.label)}</b> · ${esc(h.subtype)}${h.open ? "" : ` · <i>${esc(h.decision === "confirmed" ? h.classification || "confirmed" : "not a feature")}</i>`}</button>`).join("")}`;
+  if (!hz) return `<div class="eyebrow">Held zones</div><p class="hint">Features that need a section, boundary or level check before they can affect a quantity: profile hexagons (leader-linked or step-depth) and stairs. They add or deduct nothing; each needs a decision with a reason before the level can be approved.</p>${list}`;
+  const opts = (HELD_CLASS[hz.kind] || []).map((c) => `<option ${hz.classification === c ? "selected" : ""}>${esc(c)}</option>`).join("");
+  return `<div class="eyebrow">${esc(hz.category)} › ${esc(hz.subtype)}</div>
+    <h3>${esc(hz.kind === "stair" ? hz.label || "Stair" : "Profile tag " + hz.label)}</h3>
+    <div class="calc">Quantity effect: <b>none</b> - held until checked (L-040)</div>
+    <p><b>What was observed:</b> ${esc(hz.why)}</p>
+    <p><b>Check still needed:</b> ${esc(hz.check)}</p>
+    ${hz.kind === "stair" && hz.cue === "text_only" ? `<p class="warnline">Text-only fallback: no stair graphic was recognised at this label.</p>` : ""}
+    <div class="exc ${hz.open ? "open" : ""}">
+      <div class="sub">${hz.open ? "Decision needed" : "Decision"} ${hz.open ? `<span class="pill warn">held</span>` : `<span class="pill done">${esc(hz.decision === "confirmed" ? "confirmed" : "not a feature")}</span>`}</div>
+      ${hz.open ? "" : `<p class="small">${esc(hz.classification || "")} - “${esc(hz.reason)}” · ${esc(hz.by)} ${esc((hz.at || "").slice(0, 16).replace("T", " "))}</p>`}
+      <label class="small">Classification</label><select id="hz-class">${opts}</select>
+      <textarea id="pv-reason" rows="2" placeholder="Reason or drawing reference (required), e.g. 'section 3/S-301 shows a 1480 step'"></textarea>
+      <div class="row">${hz.open
+        ? `<button class="primary" onclick="pvHeld('${hz.id}','confirmed')">Confirm classification</button><button onclick="pvHeld('${hz.id}','not_a_feature')">Not a feature</button>`
+        : `<button onclick="pvHeld('${hz.id}','reopened')">Reopen</button>`}</div>
+      <p class="hint">Confirming records what it is; it still adds no quantity here. Measure it as a fold, beam or deduction from its own tab once the section is checked.</p>
+    </div>
+    ${aiBlock(hz)}
+    <button class="linkbtn" onclick="PV.selHeld=null;PV.isoHeld=false;renderPlanChrome();drawPlan();">← All held zones</button>
+    ${list}`;
+}
+window.pvHeld = async (id, decision) => {
+  if (!needReviewer()) return;
+  const reason = ($("#pv-reason")?.value || "").trim();
+  if (!reason) { $("#pv-reason")?.focus(); return toast("Give a reason or drawing reference first.", true); }
+  try {
+    await api(`/projects/${S.project.id}/issues/resolve`, { method: "POST", body: { floor: PV.floor, item_id: null, action: "held_decide",
+      value: { id, decision, classification: decision === "confirmed" ? $("#hz-class").value : "" }, reviewer: reviewer(), reason } });
+  } catch { return; }
+  await reloadLevels(); await openPlan(PV.floor, true);
+  toast(decision === "reopened" ? "Reopened" : "Saved - no quantity changed");
+};
+
+function aiBlock(hz) {
+  const ai = PV.data.ai || {};
+  if (!ai.configured) return "";
+  if (!ai.allowed) return `<div class="exc"><div class="sub">AI interpretation (optional)</div>
+    <p class="hint">Sends a crop of this drawing and its nearby text to ${esc(ai.provider)} to suggest what the mark is. It never decides or changes a quantity. Client material is not used to train any model, but check the client agrees before allowing it.</p>
+    <button onclick="pvAiConsent(true)">Allow AI interpretation for this tender</button></div>`;
+  const r = hz.ai;
+  return `<div class="exc ai"><div class="sub">AI suggestion <span class="pill">${esc(ai.model || ai.provider)}</span></div>
+    ${r ? `<p><b>${esc(r.classification || "unresolved")}</b> · confidence ${esc(r.confidence || "?")}</p>
+      <p>${esc(r.interpretation || "")}</p>
+      ${(r.evidence || []).length ? `<p class="small"><b>Evidence:</b> ${(r.evidence || []).map(esc).join("; ")}</p>` : ""}
+      ${(r.competing || []).length ? `<p class="small"><b>Could also be:</b> ${(r.competing || []).map(esc).join("; ")}</p>` : ""}
+      ${r.next_check ? `<p class="small"><b>Next check:</b> ${esc(r.next_check)}</p>` : ""}
+      <p class="hint">A suggestion only - your decision above is what counts.</p>` : `<p class="hint">Ask the AI what this mark is. It answers from the crop and nearby text, and says "unresolved" when the evidence isn't there.</p>`}
+    <button onclick="pvExplain('${hz.id}')">${r ? "Ask again" : "Explain with AI"}</button>
+    <button class="linkbtn" onclick="pvAiConsent(false)">Turn AI off for this tender</button></div>`;
+}
+window.pvAiConsent = async (allowed) => {
+  if (!needReviewer()) return;
+  try { await api(`/projects/${S.project.id}/ai-consent`, { method: "POST", body: { reviewer: reviewer(), allowed, note: allowed ? "allowed in the viewer" : "withdrawn in the viewer" } }); } catch { return; }
+  await openPlan(PV.floor, true); toast(allowed ? "AI interpretation allowed for this tender" : "AI interpretation turned off");
+};
+window.pvExplain = async (id) => {
+  toast("Asking the AI…");
+  try { await api(`/projects/${S.project.id}/levels/${encodeURIComponent(PV.floor)}/held/${encodeURIComponent(id)}/explain`, { method: "POST", body: {} }); }
+  catch { return; }
+  await openPlan(PV.floor, true);
+};
+
+// ---------------------------------------------------------------- taxonomy (registry R-007 / L-019)
+function taxon(x) {
+  if (x.kind === "fold") return ["CAT-FOLD", `Fold F${x.size}`];
+  if (x.kind === "cj") return ["CAT-JOINT", "Construction joint"];
+  if (x.kind === "beam") return ["CAT-BEAM", `Beam ${x.size}`];
+  if (x.row !== undefined) {
+    if (x.kind === "excluded") return ["CAT-SCOPE", x.reason || "Outside the PT scope"];
+    if (x.kind === "rc") return ["CAT-SLAB", `RC slab ${x.thickness || ""} (outside PT)`];
+    return ["CAT-SLAB", `${x.row}${x.kind === "min" ? " (MIN tag)" : x.kind === "default" || x.kind === "callout" ? " (UNO)" : " (hexagon)"}`];
+  }
+  return ["", ""];
+}
+
+const REG_STATUS = { approved: ["Approved", "done"], user_directed: ["User-directed", "done"], proposed: ["Proposed", "warn"],
+  needs_revision: ["Needs revision", "bad"], rejected: ["Rejected", "bad"] };
+const REG_APP = { implemented: ["In the app", "done"], implemented_optional: ["In the app (opt-in)", "done"], partial: ["Partly", "warn"], not_yet: ["Not yet", ""] };
+function registryHtml() {
+  const R = GL.reg; if (!R) return `<p class="hint">Registry not available.</p>`;
+  const rows = R.entries.filter((e) => glMatch(e.id, e.title, e.rule, e.category, e.how));
+  const testsFor = (id) => R.tests.filter((t) => (t.rules || []).includes(id));
+  return `<h3>Learning registry <span class="small">${esc(R.version || "")}</span></h3>
+    <p class="hint">Rules for reading CES drawings, each with its status, revision and decision history, and whether the app does it today. Only a named approval with a reason changes a status; approval is not release, and nothing here trains a model.</p>
+    <p class="small"><b>Data handling:</b> ${esc(R.data_handling || "")}</p>
+    <details><summary class="small">15 parent categories</summary><table class="tbl gl"><tbody>${R.categories.map((c) => `<tr><td><b>${esc(c.id)}</b></td><td>${esc(c.name)}</td><td class="small">${esc(c.note)}</td></tr>`).join("")}</tbody></table></details>
+    <table class="tbl gl reg"><thead><tr><th>ID</th><th>Rule</th><th>Status</th><th>In the app</th><th>Tests</th><th></th></tr></thead><tbody>
+    ${rows.map((e) => { const [st, sc] = REG_STATUS[e.status] || [e.status, ""]; const [ap, ac] = REG_APP[e.app] || [e.app || "-", ""];
+      const ts = testsFor(e.id);
+      return `<tr><td><b>${esc(e.id)}</b><div class="small">rev ${e.revision}${e.decision_ref ? " · " + esc(e.decision_ref) : ""}</div></td>
+        <td><b>${esc(e.title)}</b> <span class="small">${esc(e.category || "")}${e.layer ? " · " + esc(e.layer) : ""}</span><div>${esc(e.rule)}</div><div class="small">${esc(e.how)}</div></td>
+        <td><span class="pill ${sc}">${esc(st)}</span></td><td><span class="pill ${ac}">${esc(ap)}</span></td>
+        <td class="small">${ts.map((t) => `<span title="${esc(t.scenario)} ${esc(t.test || "")}">${esc(t.id)} ${t.state === "automated" ? "✓" : t.state === "covered_by" ? "≈" : "–"}</span>`).join("<br>")}</td>
+        <td class="nowrap"><button class="btn sm" onclick="regDecide('${e.id}')">Decide</button></td></tr>`; }).join("")}
+    </tbody></table>
+    <p class="small">Tests: ✓ automated on synthetic drawings (run with every build) · ≈ covered by another test · – not run yet.</p>`;
+}
+window.regDecide = (id) => {
+  const e = GL.reg.entries.find((x) => x.id === id);
+  $("#gl-edit").innerHTML = `<div class="gl-form card"><h3>${esc(e.id)} · ${esc(e.title)} <span class="pill">${esc((REG_STATUS[e.status] || [e.status])[0])}</span></h3>
+    <label>Wording (rev ${e.revision}; changing it makes a new revision)<textarea id="rg-word" rows="3">${esc(e.rule)}</textarea></label>
+    <label>Reason / evidence (required)<input id="rg-why" placeholder="e.g. agreed in review 30 Nov; matches CES practice on Q251209" /></label>
+    <div class="row"><button class="primary" onclick="regSave('${id}','approve')">Approve</button><button onclick="regSave('${id}','needs_revision')">Needs revision</button>
+      <button onclick="regSave('${id}','reject')">Reject</button><button onclick="regSave('${id}','reopen')">Back to proposed</button>
+      <button class="ghost" onclick="$('#gl-edit').innerHTML=''">Cancel</button></div>
+    <details><summary class="small">History (${(e.history || []).length})</summary>${(e.history || []).slice().reverse().map((h) => `<div class="gl-h"><b>${esc(h.by)}</b> <span class="small">${esc((h.at || "").replace("T", " ").slice(0, 16))}</span> - ${esc(h.change)}${h.reason ? ` - “${esc(h.reason)}”` : ""}</div>`).join("")}</details></div>`;
+  $("#gl-edit").scrollIntoView({ behavior: "smooth" });
+};
+window.regSave = async (id, decision) => {
+  if (!needReviewer()) return;
+  const e = GL.reg.entries.find((x) => x.id === id), why = $("#rg-why").value.trim();
+  if (!why) return toast("Give a reason or the evidence first", true);
+  try { await api(`/registry/${id}/decide`, { method: "POST", body: { reviewer: reviewer(), decision, reason: why, version: e.version, wording: $("#rg-word").value } }); }
+  catch { await loadGlossary(); return; }
+  $("#gl-edit").innerHTML = ""; toast("Recorded in the registry"); await loadGlossary();
+};

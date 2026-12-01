@@ -3,16 +3,26 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CES_Demo</title>
+  <title>CES · Concrete take-off</title>
+  <link rel="icon" href="assets/ces-icon.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header>
-    <a href="#" class="brand" onclick="goHome();return false;">CES_Demo</a>
-    <span id="crumb"></span>
-    <a href="#" class="navlink" id="nav-glossary" onclick="openGlossary();return false;">Glossary</a>
-    <label class="reviewer">Your name <input id="reviewer" placeholder="e.g. Akash" /></label>
-  </header>
+  <aside class="side" id="side">
+    <a href="#" class="logo" onclick="goHome();return false;" title="Concrete Engineering Solutions">
+      <img src="assets/ces-logo.png" alt="Concrete Engineering Solutions" />
+    </a>
+    <div class="appname">Concrete take-off</div>
+    <nav class="sidenav">
+      <a href="#" id="nav-tenders" class="on" onclick="goHome();return false;"><span class="ic">&#9636;</span>Tenders</a>
+      <a href="#" id="nav-glossary" onclick="openGlossary();return false;"><span class="ic">&#9776;</span>Glossary</a>
+    </nav>
+    <div class="side-foot">
+      <label class="reviewer">Your name <input id="reviewer" placeholder="e.g. Akash" /></label>
+      <a href="/logout" class="signout">Sign out</a>
+    </div>
+  </aside>
+  <div class="topbar"><span id="crumb"></span></div>
   <div id="toast" class="toast" hidden></div>
 
   <!-- ============================== HOME -->
@@ -57,7 +67,7 @@
         <input id="gl-q" placeholder="Search terms, meanings, rules..." oninput="renderGlossary()" />
         <div class="seg" id="gl-filter">
           <button data-f="all" class="on">All</button><button data-f="pending">Pending review</button><button data-f="terms">Terms</button>
-          <button data-f="rules">CES rules</button><button data-f="found">This tender</button>
+          <button data-f="rules">CES rules</button><button data-f="registry">Registry</button><button data-f="found">This tender</button>
         </div>
         <span id="gl-tender" class="small"></span>
       </div>
@@ -126,7 +136,7 @@
 
     <!-- STEP 3 -->
     <section id="step-3" class="step" hidden>
-      <div id="plan-view" class="card plan dark" hidden>
+      <div id="plan-view" class="card plan light" hidden>
         <div class="pv-head">
           <div>
             <div class="eyebrow" id="pv-crumb"></div>

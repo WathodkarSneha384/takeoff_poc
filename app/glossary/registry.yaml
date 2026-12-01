@@ -1,0 +1,110 @@
+# CES estimation intelligence - learning registry (seeded from Solvrr Master Learning Registry v1.6,
+# 30 Nov 2026). Seeded once into the database; later decisions are made in the app (Glossary ->
+# Registry) and appended to each entry's history. "app" says what this application does today.
+version: "v1.6 (seed)"
+data_handling: >-
+  The registry holds reusable logic and generic test cases only. Client drawings, crops, coordinates and
+  project quantities stay inside their tender and are never used for AI/ML training or fine-tuning.
+  Approval of a rule is not consent to train on a drawing.
+
+categories:            # R-007: the 15 parent categories
+  - {id: CAT-SCOPE,  name: "Scope boundary",        note: "Existing, demolition, by-others, civil, landscape"}
+  - {id: CAT-SLAB,   name: "Slab",                  note: "PT / RC slab systems and their regions"}
+  - {id: CAT-THICK,  name: "Thickness tag",         note: "Hexagon / box thickness tags incl. MIN, RC qualifiers"}
+  - {id: CAT-WALL,   name: "Wall",                  note: "Wall types with over / under qualifiers"}
+  - {id: CAT-EDGE,   name: "Edge",                  note: "Edge reo, hobs, kerbs, upstands"}
+  - {id: CAT-JOINT,  name: "Joint",                 note: "Construction, permanent and temporary movement joints"}
+  - {id: CAT-STEP,   name: "Step / set-down",       note: "Level changes, step lines, set-down areas"}
+  - {id: CAT-FOLD,   name: "Fold / profile",        note: "Structural profile transitions"}
+  - {id: CAT-COLUMN, name: "Column",                note: "Regular, under-only, transfer"}
+  - {id: CAT-BEAM,   name: "Beam / band",           note: "Beams and bands from explicit designation"}
+  - {id: CAT-STEEL,  name: "Steel member",          note: "Steel columns / members"}
+  - {id: CAT-OPEN,   name: "Opening",               note: "Penetrations, voids, cast-in zones"}
+  - {id: CAT-STAIR,  name: "Stair",                 note: "Flights, landings, stair openings"}
+  - {id: CAT-GRID,   name: "Grid",                  note: "Grid bubbles and datums"}
+  - {id: CAT-DETAIL, name: "Section / detail ref",  note: "Section and detail references (markers, not features)"}
+
+entries:
+  # ---------------- user-directed requirements
+  - {id: R-001, kind: requirement, status: user_directed, title: "Start from the drawing", rule: "Start from the drawing itself; capture visible symbols, text and abbreviations before estimation.", app: implemented, how: "Measured from the vector drawing; client markups are ignored for measurement and used only for comparison."}
+  - {id: R-002, kind: requirement, status: user_directed, title: "Ground floor first", rule: "Begin with ground floor only; extend to other floors after review.", app: partial, how: "All levels are read; review can be done level by level (approve Ground Floor first)."}
+  - {id: R-003, kind: requirement, status: user_directed, title: "Pointers explain the mark", rule: "Review pointers explain the observed mark and its interpretation.", app: implemented, how: "Inspector shows what was observed, why, evidence needed; held zones and symbols show crops / reasons."}
+  - {id: R-004, kind: requirement, status: user_directed, title: "Main plan, UNO, contractor note only", rule: "Limit active review to main outline plan, UNO and special contractor note.", app: partial, how: "Only the main outline plan is measured (part plans and legends are skipped); contractor notes are not yet summarised."}
+  - {id: R-005, kind: requirement, status: user_directed, title: "One UNO record", rule: "Consolidate outline plan UNO into one pointer; capture default slab and explicit local overrides.", app: implemented, how: "UNO is read first per sheet: one slab UNO chip plus other UNO notes; default applied only to untagged slab."}
+  - {id: R-006, kind: requirement, status: user_directed, title: "Contractor notes summary", rule: "Consolidate contractor notes into a summary.", app: not_yet, how: "Not built yet."}
+  - {id: R-007, kind: requirement, status: user_directed, title: "15 parent categories", rule: "Use the specified 15 parent categories for estimator classification design.", app: implemented, how: "Every zone, run, column, opening, held zone and symbol shows Category > Subtype."}
+  - {id: R-008, kind: requirement, status: user_directed, title: "Continuous learning registry", rule: "Maintain a continuous learning registry of explicitly approved steps.", app: implemented, how: "This registry: IDs, revisions, decisions with reason and history, linked tests."}
+  # ---------------- proposed rules L-001 .. L-017
+  - {id: L-001, category: All, status: proposed, title: "Separate recognition, classification, extent", rule: "Separate recognition, semantic classification and physical extent; never infer quantities from a tag alone.", app: partial, how: "Tags, zones and held zones are separate records; leader-linked tags give no area."}
+  - {id: L-002, category: CAT-SCOPE, status: proposed, title: "Scope boundaries", rule: "Identify existing, demolition, by-others, civil and landscape boundaries using labels or legend patterns.", app: partial, how: "Cross-hatched and Bondek areas are left out with a reason."}
+  - {id: L-003, category: CAT-SLAB, status: proposed, title: "Default and local slab spec", rule: "Read default slab specification and local overrides, only within documented applicability.", app: implemented, how: "UNO default + standalone hexagon overrides per zone."}
+  - {id: L-004, category: CAT-THICK, status: proposed, title: "Keep the whole tag", rule: "Preserve complete thickness tag including MIN and material qualifiers.", app: implemented, how: "Tags keep MIN / RC; MIN zones flagged, RC kept out of PT."}
+  - {id: L-005, category: CAT-WALL, status: proposed, title: "Wall types", rule: "Identify labelled or legend-supported wall types; retain under/over qualifiers.", app: implemented, how: "Wall lengths by label type with (O)/(U)."}
+  - {id: L-006, category: CAT-EDGE, status: proposed, title: "Edge features", rule: "Identify hobs, kerbs, upstands and edge strips separately.", app: not_yet, how: "Edge reo perimeter only."}
+  - {id: L-007, category: CAT-JOINT, status: proposed, title: "Joint types", rule: "Classify joints using explicit notation or legend-defined line style.", app: partial, how: "C.J lines measured; PMJ/TMJ not yet separated."}
+  - {id: L-008, category: CAT-STEP, status: proposed, title: "Steps vs set-downs", rule: "Separate level change, step line and set-down area.", app: partial, how: "Setdowns drive folds; step-depth hexagons are held."}
+  - {id: L-009, category: CAT-FOLD, status: proposed, title: "Folds from callouts", rule: "Identify structural profile transition from a fold callout or linked section; do not treat every internal line as a fold.", app: partial, how: "Folds from setdown labels and outlines; sections not yet linked."}
+  - {id: L-010, category: CAT-COLUMN, status: proposed, title: "Column subtypes", rule: "Distinguish regular, under-only and transfer-over supports.", app: implemented, how: "Solid / dashed / T column tags; under-only not counted."}
+  - {id: L-011, category: CAT-BEAM, status: proposed, title: "Beams from designation", rule: "Identify a beam or band from explicit designation or linked structural profile.", app: partial, how: "Deep tags with a width dimension become beam candidates for review."}
+  - {id: L-012, category: CAT-STEEL, status: proposed, title: "Steel members", rule: "Identify steel members through a supported material or member designation.", app: partial, how: "UC columns recognised as steel."}
+  - {id: L-013, category: CAT-OPEN, status: proposed, title: "Openings vs zones", rule: "Separate penetration, void and cast-in zone; no automatic deduction.", app: partial, how: "White voids and crossed boxes deducted with IDs; reviewer can change each deduction."}
+  - {id: L-014, category: CAT-STAIR, status: proposed, title: "Stairs", rule: "Identify stairs through label, legend glyph or tread geometry; keep flight, landing and opening distinct.", app: implemented, how: "See L-025 rev 2."}
+  - {id: L-015, category: CAT-GRID, status: proposed, title: "Grid", rule: "Identify grid bubble and its datum in the active view.", app: implemented, how: "Grid bubbles give zone locations (e.g. grid E-F / 3-4)."}
+  - {id: L-016, category: CAT-DETAIL, status: proposed, title: "Section / detail refs", rule: "Preserve full section/detail and sheet reference; link without reclassifying marker as a physical feature.", app: not_yet, how: "Not linked yet."}
+  - {id: L-017, category: All, status: proposed, title: "Unresolved queue", rule: "Keep unresolved marks visible in a review queue, not forced into categories.", app: implemented, how: "Open checks, held zones and symbol review."}
+  # ---------------- approved methodology (D-004)
+  - {id: L-018, category: All, status: approved, decision: D-004, title: "Elements vs attributes vs markers", rule: "Separate physical elements, attributes and reference markers.", app: partial, how: "Zones (elements), tags (attributes), held profile tags (markers) are separate."}
+  - {id: L-019, category: All, status: approved, decision: D-004, title: "Parent category + subcategory", rule: "Maintain a parent category and subcategory for each classifiable observation.", app: implemented, how: "Category > Subtype shown on every observation."}
+  - {id: L-020, category: CAT-DETAIL, status: approved, decision: D-004, title: "Resolve section references", rule: "Resolve section references and inspect actual section graphics.", app: not_yet, how: "Held zones say which section to check; automatic linking not built."}
+  - {id: L-021, category: CAT-STEP, status: approved, decision: D-004, title: "Steps, folds, profiles, secondary slabs", rule: "Distinguish steps, folds, deepened profiles and secondary slabs.", app: partial, how: "Held profile review records the classification chosen."}
+  - {id: L-022, category: CAT-SLAB, status: approved, decision: D-004, title: "UNO within scope", rule: "Apply UNO only within its supported scope; preserve local overrides.", app: implemented, how: "UNO only on untagged slab; standalone hexagons override."}
+  - {id: L-023, category: All, status: approved, decision: D-004, title: "Keep unresolved", rule: "Retain unresolved observations without forcing classification.", app: implemented, how: "Held zones and open checks."}
+  - {id: L-024, category: All, status: approved, decision: D-004, title: "Hold quantities until checked", rule: "Hold geometry and quantity generation until classification and reference checks are complete.", app: implemented, how: "Open checks are held out of workbook totals; held zones block approval and sign-off."}
+  # ---------------- stairs (D-005 / D-006)
+  - {id: L-025, category: CAT-STAIR, status: user_directed, revision: 2, decision: D-006, title: "Symbol-first stairs, no duplicates", rule: "Recognise stair graphics first; one primary pointer per stair; labels support the same record; text-only fallback flagged.", app: implemented, how: "Tread-line groups (5+ equal treads, 0.2-0.4 m going); nearest STAIR label attached; unmatched labels become flagged text-only records."}
+  # ---------------- geometry pilot (D-007)
+  - {id: L-026, category: CAT-THICK, status: proposed, title: "Thickness-to-feature", rule: "Determine whether a thickness governs a slab, beam, band, fold or another element before calculating area.", app: partial, how: "Leader-linked and step-depth hexagons are held instead of becoming slab."}
+  - {id: L-027, category: CAT-SLAB, status: proposed, title: "Thickness-to-boundary", rule: "Trace the actual boundary governed by the thickness, not an envelope around its symbol.", app: implemented, how: "Zones are cut along the drawing's own linework."}
+  - {id: L-028, category: All, status: proposed, title: "Calibration", rule: "Establish measurement scale using reliable source dimensions and verify both axes.", app: partial, how: "Scale from the SCALE note; dimension cross-check not automated."}
+  - {id: L-029, category: All, status: proposed, title: "Geometry selection", rule: "Use the appropriate rectangle, polygon or curved geometry calculation.", app: implemented, how: "Area from the traced region at 3 px/pt (handles irregular and curved edges)."}
+  - {id: L-030, category: All, status: proposed, title: "Gross / deductions / net", rule: "Maintain separate gross geometry, deduction geometry and net calculations.", app: implemented, how: "Gross, each deduction (A-D1...) and net shown and stored."}
+  - {id: L-031, category: CAT-OPEN, status: proposed, title: "Deduction classes", rule: "Distinguish physical openings, thickness reallocations, scope exclusions and unresolved features.", app: partial, how: "Openings deducted; exclusions separate rows; stairs held."}
+  - {id: L-032, category: All, status: proposed, title: "No double counting", rule: "Prevent double counting of slab regions and deductions at the same level.", app: implemented, how: "Each pixel belongs to one zone; deductions unioned and subtracted once."}
+  - {id: L-033, category: CAT-SLAB, status: user_directed, decision: D-008, title: "UNO residual", rule: "Apply the plan UNO to eligible untagged slab sections without a governing local thickness; confirm slab extent first.", app: implemented, how: "Untagged zones take the UNO; each region is a separate selectable record."}
+  - {id: L-034, category: CAT-SLAB, status: proposed, title: "Multiple regions", rule: "Maintain individual geometry records for disconnected slab regions with the same thickness.", app: implemented, how: "Only touching regions are combined."}
+  - {id: L-035, category: All, status: proposed, title: "Independent reconciliation", rule: "Compare calculated quantities with the manual schedule without using target quantities to determine geometry.", app: implemented, how: "Manual figures are only shown next to the traced ones."}
+  - {id: L-036, category: All, status: proposed, title: "Level-specific geometry", rule: "Validate elevation of slabs, stairs, landings and openings before calculating deductions.", app: partial, how: "Stairs held until levels are checked."}
+  # ---------------- hexagons / held zones (D-008 .. D-010)
+  - {id: L-037, category: CAT-THICK, status: user_directed, revision: 2, decision: D-009, title: "Hexagon as slab cue; leader -> profile review", rule: "A standalone hexagon gives a candidate local slab thickness; a hexagon connected to a leader or arrow is withheld from slab and sent to profile review.", app: implemented, how: "Leader-to-dot hexagons and UNO+setdown depth hexagons are held as profile tags; an unrelated nearby arrow changes nothing."}
+  - {id: L-038, category: CAT-SLAB, status: user_directed, decision: D-009, title: "Reuse pilot method", rule: "Reuse the drawing-first approach for every thickness; disconnected regions separate; compare with manual after measuring.", app: implemented, how: "Same engine for every thickness; manual comparison after."}
+  - {id: L-039, category: All, status: user_directed, decision: D-009, title: "Held zones", rule: "Give each credible unresolved feature a selectable Held zones entry with a provisional outline, observed evidence and the check still needed.", app: implemented, how: "Held zones tab: outline, what was observed, check needed, decision with reason."}
+  - {id: L-040, category: CAT-STAIR, status: proposed, title: "Stair deductions need verification", rule: "Require verified flight, landing, opening boundaries and elevations before a stair deduction; review-only outlines add no area.", app: implemented, how: "Held zones add or deduct nothing; they block approval until decided."}
+  - {id: L-041, category: All, status: proposed, layer: GenAI, title: "GenAI explains, abstains when unsupported", rule: "Interpret notation and explain which mark supports a candidate; present competing interpretations; return unresolved when evidence is missing.", app: implemented_optional, how: "'Explain with AI' on held zones - opt-in per tender, off by default."}
+  - {id: L-042, category: All, status: proposed, layer: ML, title: "ML candidates with confidence", rule: "Propose hexagon / tread / boundary candidates with location, confidence and model version; no client data in training.", app: not_yet, how: "Rule-based detection only; no ML model."}
+  - {id: L-043, category: All, status: proposed, layer: Deterministic, title: "Stable unresolved entries", rule: "Track detection, category, reference, extent, level and quantity eligibility separately; reruns update the same entry.", app: implemented, how: "Held IDs from position; re-read carries decisions forward."}
+  - {id: L-044, category: All, status: proposed, layer: Deterministic, title: "Auditable calculation", rule: "Calculate from verified geometry with gross/deduction/net; store revision, evidence, rule version, inputs and decision.", app: implemented, how: "Decision log with reason, revision, quantity impact; snapshots with hash."}
+
+tests:
+  - {id: T-012, rules: [L-022], scenario: "Default / local conflict", state: automated, test: "tests/test_drawing_engine.py::test_measures_zones_voids_and_columns"}
+  - {id: T-014, rules: [L-024], scenario: "Incomplete checks block quantities", state: automated, test: "tests/test_exceptions_flow.py::test_open_checks_are_held_out_of_totals"}
+  - {id: T-015, rules: [L-025], scenario: "One label + treads -> one stair", state: automated, test: "tests/test_registry_rules.py::test_T015_T016_one_record_per_stair_and_text_fallback"}
+  - {id: T-016, rules: [L-025], scenario: "Text without symbol -> flagged fallback", state: automated, test: "tests/test_registry_rules.py::test_T015_T016_one_record_per_stair_and_text_fallback"}
+  - {id: T-017, rules: [L-037], scenario: "Hexagon keeps local value; non-slab hexagon withheld", state: automated, test: "tests/test_registry_rules.py::test_T017_step_depth_hexagon_is_not_a_slab"}
+  - {id: T-019, rules: [L-037], scenario: "Standalone / leader / unrelated arrow", state: automated, test: "tests/test_registry_rules.py::test_T019_standalone_vs_leader_vs_unrelated_arrow"}
+  - {id: T-020, rules: [L-033, L-038], scenario: "Disconnected same-thickness regions + UNO", state: automated, test: "tests/test_registry_rules.py::test_T020_uno_applies_to_disconnected_untagged_regions"}
+  - {id: T-021, rules: [L-025, L-039, L-040], scenario: "Held stair adds no quantity", state: automated, test: "tests/test_registry_rules.py::test_T021_T022_held_zones_add_no_quantity_and_rerun_keeps_ids"}
+  - {id: T-022, rules: [L-040, L-043], scenario: "Rerun does not duplicate held record", state: automated, test: "tests/test_registry_rules.py::test_T021_T022_held_zones_add_no_quantity_and_rerun_keeps_ids"}
+  - {id: T-001, rules: [R-005, L-003, L-004], scenario: "Slab default + local tag", state: covered_by, test: "T-012 / T-019"}
+  - {id: T-002, rules: [L-010], scenario: "Regular, under-only, transfer columns", state: not_run}
+  - {id: T-003, rules: [L-014, L-013], scenario: "Stair flight + crossed opening", state: not_run}
+  - {id: T-004, rules: [L-008, L-009, L-016], scenario: "Step, fold and section marker overlap", state: not_run}
+  - {id: T-005, rules: [L-017], scenario: "Unknown mark, missing legend", state: not_run}
+  - {id: T-006, rules: [R-004, R-005, R-006], scenario: "Main plan with peripheral notes", state: not_run}
+  - {id: T-007, rules: [L-001], scenario: "Tag with unsupported outline", state: not_run}
+  - {id: T-008, rules: [L-018], scenario: "Overlapping tag, element, marker", state: not_run}
+  - {id: T-009, rules: [L-019], scenario: "Valid parent/subtype pair", state: not_run}
+  - {id: T-010, rules: [L-020], scenario: "Section link resolved", state: not_run}
+  - {id: T-011, rules: [L-021], scenario: "Profile types from section evidence", state: not_run}
+  - {id: T-013, rules: [L-023], scenario: "Unknown symbol stays in queue", state: not_run}
+  - {id: T-018, rules: [L-033], scenario: "Untagged slab uses UNO", state: covered_by, test: "T-020"}
+  - {id: T-023, rules: [L-041, L-042], scenario: "Blind set: evidence + uncertainty", state: not_run}

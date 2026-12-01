@@ -34,6 +34,7 @@ TITLES = {
     "NO_COLUMN_TAGS": "No column tags found on the plan",
     "REVISION_CHANGED": "The drawing was revised",
     "AI_READ_FAILED": "AI reading failed - enter by hand",
+    "HELD_ZONES": "Held zones to review",
     "NOT_MEASURABLE": "This sheet could not be measured",
     "ENGINE_NOTE": "Note from the drawing measurement",
 }
@@ -186,6 +187,32 @@ def _issue_for_zone(it: TakeoffItem) -> dict:
                         {"action": "set_slab", "label": "Change", "input": "slab"}]}
 
 
+HELD_OPTIONS = {"profile": ["Fold", "Step", "Band / band beam", "Beam", "Downturn", "Thickened slab", "Other profile"],
+                "stair": ["Stair - flight and landing verified", "Stair - opening only", "Ramp, not a stair"]}
+
+
+def held_zones(shs, lset: dict) -> list[dict]:
+    """Held zones from the measured sheet geometry (registry L-039), with any decision taken on them.
+    Decisions are keyed by the stable held ID, so a re-read keeps them (L-043)."""
+    import json as _json
+    from pathlib import Path as _P
+    dec = (lset or {}).get("_held") or {}
+    ai = (lset or {}).get("_held_ai") or {}
+    out = []
+    for sh in shs:
+        if sh.extractor != "drawing" or not sh.render_path:
+            continue
+        g = _P(sh.render_path).with_suffix(".json")
+        if not g.exists():
+            continue
+        for h in (_json.loads(g.read_text()).get("held") or []):
+            d = dec.get(h["id"]) or {}
+            out.append({**h, "sheet_id": sh.id, "decision": d.get("decision", ""), "classification": d.get("classification", ""),
+                        "reason": d.get("reason", ""), "by": d.get("by", ""), "at": d.get("at", ""),
+                        "open": d.get("decision", "") in ("", "reopened"), "ai": ai.get(h["id"])})
+    return out
+
+
 def project_levels(s: Session, pid: int) -> dict:
     sheets = s.exec(select(Sheet).where(Sheet.project_id == pid)).all()
     items = s.exec(select(TakeoffItem).where(TakeoffItem.project_id == pid)).all()
@@ -279,8 +306,18 @@ def project_levels(s: Session, pid: int) -> dict:
                                      "(e.g. Calcs.pdf), upload it in step 2; otherwise enter the count.",
                            "actions": [{"action": "set_columns", "label": "Save count", "input": "number"},
                                        {"action": "accept_level_cols", "label": "No columns on this level"}]})
+        held = held_zones(shs, settings_by_floor.get(floor) or {})
+        open_held = [h for h in held if h["open"]]
+        if open_held:
+            ns = sum(h["kind"] == "stair" for h in open_held)
+            npf = len(open_held) - ns
+            issues.append({"id": None, "kind": "HELD_ZONES", "title": f"{len(open_held)} held zone(s) to review",
+                           "detail": ", ".join(x for x in (f"{npf} profile tag(s) (fold / band / beam / step)" if npf else "",
+                                                           f"{ns} stair(s)" if ns else "") if x)
+                                     + ". Open the drawing's Held zones tab. They add or deduct nothing until checked.",
+                           "actions": []})
         pending = [i for i in its if i.status in OPEN]
-        status = "approved" if not pending and its else ("needs_check" if issues else "ready")
+        status = "approved" if not pending and its and not open_held else ("needs_check" if issues else "ready")
         repeats = sorted({r for sh in shs for r in (sh.repeat_levels or "").split(",") if r},
                          key=lambda c: classify_floor(c)[1])
         default = next((sh.default_slab for sh in shs if sh.default_slab), "")
@@ -412,6 +449,27 @@ def resolve_issue(s: Session, pid: int, floor: str, item_id: int | None, action:
         p.level_settings = ls
         s.add(p)
         _log(s, pid, "confirm_revision", reviewer, comment=f"{floor}: {lv['revision']['drawing_number']} Rev {lv['revision']['revision']}")
+    elif action == "held_decide":
+        # value: {"id": "S-1010-1072", "decision": "confirmed|not_a_feature|reopened", "classification": "..."}
+        from app.models import Project
+        v = value or {}
+        if v.get("decision") not in ("confirmed", "not_a_feature", "reopened") or not v.get("id"):
+            raise ValueError("decision must be confirmed, not_a_feature or reopened")
+        p = s.get(Project, pid)
+        ls = dict(p.level_settings or {})
+        fl = dict(ls.get(floor, {}) or {})
+        hd = dict(fl.get("_held") or {})
+        prev = hd.get(v["id"]) or {}
+        hd[v["id"]] = {"decision": v["decision"], "classification": v.get("classification", ""),
+                       "reason": v.get("reason", ""), "by": reviewer, "at": now.isoformat(timespec="seconds"),
+                       "history": list(prev.get("history") or []) + ([{k: prev.get(k) for k in ("decision", "classification",
+                                                                                              "reason", "by", "at")}] if prev else [])}
+        fl["_held"] = hd
+        ls[floor] = fl
+        p.level_settings = ls
+        s.add(p)
+        _log(s, pid, "held_decide", reviewer, comment=f"{floor} {v['id']}: {v['decision']} {v.get('classification', '')} - "
+                                                      f"{v.get('reason', '')} (no quantity change)")
     elif action == "add_pour":
         from app.models import Project
         lv = next((l for l in project_levels(s, pid)["levels"] if l["floor"] == floor), None)
