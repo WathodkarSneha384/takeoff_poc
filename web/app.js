@@ -499,7 +499,7 @@ window.openPlan = async (floor, quiet) => {
   } catch { return; }
   PV.level = S.levels?.levels.find((x) => x.floor === floor);
   const firstTab = PV.data.main_row && PV.data.rows.some((r) => r.row === PV.data.main_row) ? PV.data.main_row : "All";
-  PV.tab = PV.tab && (["All", "Columns", "Miscellaneous", "Symbol review", "Held zones"].includes(PV.tab) || PV.data.rows.some((r) => r.row === PV.tab)) ? PV.tab : firstTab;
+  PV.tab = PV.tab && (["All", "Columns", "Miscellaneous", "Symbol review", "Held zones", "References"].includes(PV.tab) || PV.data.rows.some((r) => r.row === PV.tab)) ? PV.tab : firstTab;
   if (PV.floor !== floor) { PV.tab = firstTab; PV.sel = null; PV.selSym = null; PV.selCol = null; }
   PV.floor = floor;
   $("#plan-view").hidden = false;
@@ -558,7 +558,7 @@ function renderPlanChrome() {
   const slabRows = d.rows.map((r) => r.row).filter((r) => r !== "Left out")
     .sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0) || a.localeCompare(b));
   const tabs = [...slabRows, ...(d.rows.some((r) => r.row === "Left out") ? ["Left out"] : []), "All", "Miscellaneous",
-    ...((d.held || []).length ? ["Held zones"] : []), "Columns", "Symbol review"];
+    ...((d.held || []).length ? ["Held zones"] : []), ...((d.observations || []).length ? ["References"] : []), "Columns", "Symbol review"];
   const openIn = (t) => t === "Miscellaneous" ? new Set((d.runs || []).filter((r) => !r.decided).map((r) => r.item_id)).size
     : t === "Held zones" ? (d.held || []).filter((h) => h.open).length
     : t === "All" || t === "Columns" || t === "Symbol review" ? 0 : d.zones.filter((z) => z.row === t && !z.decided).length;
@@ -579,6 +579,7 @@ function renderPlanChrome() {
   if (PV.tab === "Columns") { renderColumnStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Symbol review") { renderSymbolStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Held zones") { renderHeldStats(); renderMarks(); renderPlanDetail(); return; }
+  if (PV.tab === "References") { renderRefStats(); renderMarks(); renderPlanDetail(); return; }
   const diff = client != null ? measured - client : null;
   const pct = client ? ` (${diff >= 0 ? "+" : ""}${fmt((diff / client) * 100, 1)}%)` : "";
   $("#pv-stats").innerHTML = `<div><b>${fmt(measured, unit === "nos" ? 0 : 2)} ${unit}</b><span>Traced area (from the drawing)</span></div>
@@ -624,6 +625,7 @@ window.pvTab = (t) => {
   if (t === "Column inset") t = "Columns";
   if (!PV.data) return;
   PV.tab = t; PV.selCol = null; PV.selSym = null; PV.iso = false; PV.selDed = null; PV.selHeld = null; PV.isoHeld = false;
+  if (t !== "References") PV.ref.sel = null;
   if (isRowTab(t)) {
     const zs = PV.data.zones.filter((z) => z.row === t && inPour(z)).sort((a, b) => b.area_m2 - a.area_m2);
     PV.sel = zs[0]?.mark || null;
@@ -663,7 +665,7 @@ window.drawPlan = () => {
   const rowFocus = isRowTab(PV.tab) || iso;
   for (const z of d.zones) {
     const col = rowColour(z.row);
-    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || !inTab(z);
+    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || PV.tab === "References" || !inTab(z);
     const path = z.polys.map((p) => "M" + p.map((q) => q.join(",")).join("L") + "Z").join("");
     if (rowFocus && dim) {        // other rows: just a faint outline so the selected row stands out
       h += `<path class="z faint" d="${path}" fill-rule="evenodd" onclick="pvSelect('${z.mark}')"><title>${z.mark} ${esc(z.row)} ${fmt(z.area_m2)} m²</title></path>`;
@@ -700,6 +702,12 @@ window.drawPlan = () => {
   if (showCols && !iso) for (const c of d.columns) {
     const col = c.kind === "transfer" ? "#8a2be2" : c.kind === "under" ? "#9aa0a6" : "#1f5fbf";
     h += `<circle class="col" cx="${c.x}" cy="${c.y}" r="${PV.selCol === c.label ? 16 : 12}" stroke="${col}" ${c.kind === "under" ? 'stroke-dasharray="4 3"' : ""}><title>${esc(c.label)} ${c.kind}</title></circle>`;
+  }
+  if (PV.tab === "References" && PV.ref.pointers) for (const o of refFiltered()) {
+    const [x0, y0, x1, y1] = o.r, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, on = PV.ref.sel === o.id;
+    const cand = o.parent === "UNCLASSIFIED" || o.status !== "Observed" || (o.review || "").startsWith("Needs review");
+    if (on) h += `<rect x="${x0 - 4}" y="${y0 - 4}" width="${x1 - x0 + 8}" height="${y1 - y0 + 8}" rx="3" fill="none" stroke="#e07b06" stroke-width="4"/>`;
+    h += `<circle class="refpt ${cand ? "cand" : ""} ${on ? "on" : ""}" cx="${cx}" cy="${cy}" r="${on ? 9 : 6}" onclick="pvRef('${o.id}')"><title>${esc(o.id)} · ${esc(o.label)}</title></circle>`;
   }
   const heldTab = PV.tab === "Held zones";
   for (const hz of d.held || []) {
@@ -750,6 +758,7 @@ function renderPlanDetail() {
   const d = PV.data, box = $("#pv-detail");
   if (PV.showAmend && (d.amendments || []).length) { box.innerHTML = amendPanel(d.amendments.slice(-1)[0]); return; }
   if (PV.tab === "Held zones" || PV.selHeld) { box.innerHTML = heldPanel(); return; }
+  if (PV.tab === "References") { box.innerHTML = refPanel(); return; }
   if (PV.selCol) {
     const c = d.columns.find((x) => x.label === PV.selCol);
     box.innerHTML = `<h3>Column ${esc(c.label)}</h3><dl class="kv"><dt>Type</dt><dd>${{ column: "Concrete column (counted in Cols)", transfer: "Transfer column (TCols)", under: "Under only - belongs to the level below, not counted", steel: "Steel column" }[c.kind] || c.kind}</dd>
@@ -1439,7 +1448,7 @@ function zoneInspector(z, inRow) {
       ${(z.corrections || []).map((c) => `<tr title="${esc(c.reason)} - ${esc(c.by)}"><td>${c.delta_m2 >= 0 ? "−" : "+"} ${esc(c.id)}</td><td class="num">${fmt(Math.abs(c.delta_m2), 2)}</td><td class="small">${c.kind === "missing_deduction" ? "added deduction" : `${esc(c.deduction)} ${fmt(c.before_m2, 2)} → ${fmt(c.after_m2, 2)}`} · ${esc(c.by)}</td></tr>`).join("")}
       <tr class="tot"><td>Net</td><td class="num"><b>${fmt(z.area_m2, 2)}</b></td><td class="small">m² → ${esc(z.row)}</td></tr></tbody></table>
     <div class="row small"><span class="pill ${ec}" title="${esc(en)}">${es}</span><span class="hint">${esc(en)}</span></div>
-    <details><summary class="small">Measurement method</summary>${zoneCalc(z, d)}</details>
+    <details><summary class="small">Measurement method</summary>${polyMethod(z, d)}${zoneCalc(z, d)}</details>
     ${decisionBlock(z, "zone")}
     ${d._snap ? "" : `<div class="row small" style="margin-top:6px">
       <button onclick="pvSuggest('deduction_change', '${PV.selDed ? "deduction:" + PV.selDed : "zone:" + z.mark}')" ${deds.length ? "" : "disabled"}>Suggest deduction change</button>
@@ -1673,3 +1682,82 @@ window.regSave = async (id, decision) => {
   catch { await loadGlossary(); return; }
   $("#gl-edit").innerHTML = ""; toast("Recorded in the registry"); await loadGlossary();
 };
+
+
+// ---------------------------------------------------------------- drawing references (inventory of every mark, all floors)
+const CAT_NAMES = { "CAT-SCOPE": "Scope", "CAT-SLAB": "Slab", "CAT-THICK": "Thickness", "CAT-WALL": "Wall", "CAT-EDGE": "Edge", "CAT-JOINT": "Joint",
+  "CAT-STEP": "Step", "CAT-FOLD": "Fold", "CAT-COLUMN": "Column", "CAT-BEAM": "Beam", "CAT-STEEL": "Steelwork", "CAT-OPEN": "Opening",
+  "CAT-STAIR": "Stair", "CAT-GRID": "Grid", "CAT-DETAIL": "Detail", SUPPORTING: "Supporting evidence", UNCLASSIFIED: "Unclassified" };
+PV.ref = { cat: "", q: "", sub: "", area: "", pointers: true, sel: null };
+function refFiltered() {
+  const R = PV.ref, q = R.q.trim().toLowerCase();
+  return (PV.data.observations || []).filter((o) => (!R.cat || o.parent === R.cat) && (!R.sub || o.subtype === R.sub) && (!R.area || o.view === R.area)
+    && (!q || [o.id, o.label, o.cat, o.subtype, o.meaning, o.reference, CAT_NAMES[o.parent]].join(" ").toLowerCase().includes(q)));
+}
+function renderRefStats() {
+  const all = PV.data.observations || [], R = PV.ref;
+  const cnt = {}; all.forEach((o) => { cnt[o.parent] = (cnt[o.parent] || 0) + 1; });
+  const subs = [...new Set(all.filter((o) => !R.cat || o.parent === R.cat).map((o) => o.subtype))].sort();
+  const areas = [...new Set(all.map((o) => o.view))];
+  $("#pv-stats").innerHTML = `<div class="refbar">
+    <div class="refchips">${Object.keys(CAT_NAMES).map((k) => `<button class="${R.cat === k ? "on" : ""}" ${cnt[k] ? "" : "disabled"} onclick="pvRefCat('${k}')">${esc(CAT_NAMES[k])} <b>${cnt[k] || 0}</b></button>`).join("")}</div>
+    <div class="row">
+      <input id="ref-q" placeholder="Search C22, GR.3, STAIR, -1480…" value="${esc(R.q)}" oninput="PV.ref.q=this.value;pvRefRefresh()" />
+      <select onchange="PV.ref.sub=this.value;pvRefRefresh()"><option value="">All subcategories</option>${subs.map((x) => `<option ${R.sub === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+      <select onchange="PV.ref.area=this.value;pvRefRefresh()"><option value="">All review areas</option>${areas.map((x) => `<option ${R.area === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+      <button class="${R.pointers ? "on" : ""}" onclick="PV.ref.pointers=!PV.ref.pointers;pvRefRefresh()">Pointers ${R.pointers ? "on" : "off"}</button>
+      <button onclick="pvRefFind('Contractor summary')">Special note</button><button onclick="pvRefFind('Default structural slab instruction')">UNO summary</button>
+      <span class="small">${refFiltered().length} / ${all.length} observations</span></div></div>`;
+  $("#pv-tabname").textContent = "Drawing references";
+}
+window.pvRefCat = (k) => { PV.ref.cat = PV.ref.cat === k ? "" : k; PV.ref.sub = ""; pvRefRefresh(); };
+window.pvRefRefresh = () => { const f = document.activeElement?.id; renderRefStats(); drawPlan(); renderPlanDetail(); if (f === "ref-q") { const i = $("#ref-q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); } };
+window.pvRef = (id) => { PV.ref.sel = id; const o = (PV.data.observations || []).find((x) => x.id === id); drawPlan(); renderPlanDetail(); if (o) pvCentre([(o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2]); };
+window.pvRefFind = (subtype) => {
+  const o = (PV.data.observations || []).find((x) => x.subtype === subtype);
+  if (!o) return toast(`Not found on this sheet`, true);
+  PV.ref.cat = ""; PV.ref.sub = ""; PV.ref.q = ""; PV.tab = "References"; PV.ref.sel = o.id; renderPlanChrome(); drawPlan();
+  pvCentre([(o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2]);
+};
+function refPanel() {
+  const list = refFiltered(), o = (PV.data.observations || []).find((x) => x.id === PV.ref.sel);
+  const rows = list.slice(0, 400).map((x) => `<button class="refrow ${PV.ref.sel === x.id ? "on" : ""}" onclick="pvRef('${x.id}')"><b>${esc(x.id)}</b> ${esc(x.label)}<span>${esc(CAT_NAMES[x.parent] || x.parent)} · ${esc(x.subtype)}</span></button>`).join("");
+  const insp = o ? `<div class="eyebrow">${esc(o.parent)} › ${esc(o.subtype)}</div><h3>${esc(o.label)}</h3>
+    <p>${esc(o.meaning)}</p>
+    ${(o.summary || []).length ? `<ul class="small">${o.summary.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+    <table class="tbl small calc-t"><tbody>
+      <tr><td>Basis</td><td>${esc(o.basis)}</td></tr><tr><td>Role</td><td>${esc(o.role)}</td></tr>
+      <tr><td>Status</td><td><span class="pill ${o.status === "Observed" ? "ok" : "warn"}">${esc(o.status)}</span></td></tr>
+      <tr><td>Reference</td><td>${esc(o.reference)}</td></tr><tr><td>Link</td><td>${esc(o.correlation)}</td></tr>
+      <tr><td>Review</td><td>${esc(o.review)}</td></tr><tr><td>Area</td><td>${esc(o.view)}</td></tr></tbody></table>
+    ${o.section ? (o.section.sheet_id ? `<button class="primary" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')">Open section sheet ${esc(o.section.sheet)}</button>`
+      : `<p class="hint">Sheet ${esc(o.section.sheet)} isn't in this upload - add it to see the section.</p>`) : ""}
+    ${o.zone ? `<button onclick="PV.tab='All';pvSelect('${esc(o.zone)}', false)">Open slab zone ${esc(o.zone)}</button>` : ""}
+    <p class="hint">An observation is evidence, not a quantity. It feeds a take-off item only through its own measured zone or run.</p>
+    <button class="linkbtn" onclick="PV.ref.sel=null;drawPlan();renderPlanDetail();">← All references</button>`
+    : `<div class="eyebrow">Drawing inspector</div><p class="hint">Every mark the engine read on this sheet, by parent category. Select one to see what it means and where it is. Blue = observed; amber = candidate or needs review.</p>`;
+  return insp + `<div class="sub">Searchable drawing references <span class="small">${list.length}</span></div><div class="reflist">${rows}</div>`;
+}
+window.pvOpenSection = (sid, label) => {
+  let dlg = $("#secdlg");
+  if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "secdlg"; dlg.className = "secdlg"; document.body.append(dlg); }
+  dlg.innerHTML = `<div class="row"><b>${esc(label)} · section sheet</b><span class="small">original sheet from this upload</span>
+    <button onclick="secZoom(1/1.4)">−</button><button onclick="secZoom(1.4)">+</button><button onclick="secZoom(0)">Fit</button><button onclick="this.closest('dialog').close()">Close</button></div>
+    <div class="secscroll"><img id="secimg" src="/api/sheets/${sid}/image" alt="section sheet"></div>`;
+  window.SECZ = 1; dlg.showModal();
+};
+window.secZoom = (k) => { window.SECZ = k ? Math.max(1, Math.min(6, window.SECZ * k)) : 1; $("#secimg").style.width = window.SECZ * 100 + "%"; };
+
+function polyMethod(z, d) {
+  const polys = z.polys || [], mpp = 0.0254 / 72 * (d.scale || 100);
+  if (!polys.length) return "";
+  const outer = polys.reduce((a, b) => (b.length > a.length ? b : a), polys[0]);
+  const xs = polys.flat().map((p) => p[0]), ys = polys.flat().map((p) => p[1]);
+  const w = (Math.max(...xs) - Math.min(...xs)) * mpp, h = (Math.max(...ys) - Math.min(...ys)) * mpp;
+  const rect = outer.length === 4 && outer.every((p, i) => { const q = outer[(i + 1) % 4]; return Math.abs(p[0] - q[0]) < 1.5 || Math.abs(p[1] - q[1]) < 1.5; });
+  const nv = polys.reduce((a, p) => a + p.length, 0);
+  return `<div class="calc small">${rect
+    ? `<b>Rectangle:</b> ${fmt(w, 2)} m × ${fmt(h, 2)} m = ${fmt(w * h, 2)} m² gross outline`
+    : `<b>Polygon:</b> ${polys.length} ring${polys.length > 1 ? "s" : ""}, ${nv} traced vertices; area by the shoelace formula on the traced outline (bounding box ${fmt(w, 2)} × ${fmt(h, 2)} m)`}
+    · scale 1:${d.scale}. Gross ${fmt(z.gross_m2 ?? z.area_m2, 2)} m² − deductions ${fmt((z.gross_m2 ?? z.area_m2) - z.area_m2, 2)} m² = net ${fmt(z.area_m2, 2)} m².</div>`;
+}

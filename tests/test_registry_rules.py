@@ -173,3 +173,25 @@ def test_ai_explain_is_opt_in_and_only_suggests(tmp_path, monkeypatch):
         assert r.status_code == 200 and r.json()["classification"].startswith("Stair") and calls
         held = c.get(f"/api/projects/{pid}/levels/L2/drawing").json()["held"][0]
         assert held["open"] and held["ai"]["confidence"] == "medium"          # a suggestion, not a decision
+
+
+def test_drawing_inventory_categorises_marks(tmp_path):
+    p = _sheet(tmp_path / "inv.pdf", tags=[(450, 250, "300")], stairs=[(150, 150)], stair_labels=[(150, 140, "STAIR 01")])
+    doc = fitz.open(str(p))
+    pg = doc[0]
+    for (x, y, t) in [(200, 300, "GR.3"), (200, 312, "61201"), (300, 330, "-150"), (250, 200, "CW1"), (262, 200, "(O)"),
+                      (320, 260, "2400"), (130, 330, "BY OTHERS")]:
+        pg.insert_text((x, y), t, fontsize=6)
+    pg.insert_text((700, 600), "NOTE TO CONTRACTOR:", fontsize=7)
+    pg.insert_text((700, 609), "ALLOW FOR SECONDARY SLABS SEPARATELY.", fontsize=7)
+    doc.saveIncr() if False else doc.save(str(tmp_path / "inv2.pdf"))
+    eng.measure_page(str(tmp_path / "inv2.pdf"), 0, str(tmp_path / "inv_measured.png"))
+    obs = json.loads((tmp_path / "inv_measured.json").read_text())["observations"]
+    by = {(o["parent"], o["label"]) for o in obs}
+    assert ("CAT-DETAIL", "GR.3 / 61201") in by                      # two-part section bubble, one record
+    assert ("CAT-STEP", "-150") in by and ("CAT-WALL", "CW1(O)") in by
+    assert ("CAT-THICK", "300") in by and ("SUPPORTING", "2400") in by
+    assert any(o["parent"] == "CAT-STAIR" for o in obs) and any(o["subtype"] == "Works by others" for o in obs)
+    sp = [o for o in obs if o["subtype"] == "Contractor summary"]
+    assert sp and "SECONDARY SLABS" in sp[0]["meaning"]
+    assert len({o["id"] for o in obs}) == len(obs)                  # unique, readable IDs

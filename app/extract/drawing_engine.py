@@ -76,6 +76,7 @@ class SheetMeasure:
     beams: list[dict] = field(default_factory=list)
     profiles: list[dict] = field(default_factory=list)  # leader-linked hexagons held for profile review
     stairs: list[dict] = field(default_factory=list)    # stair graphics / labels held for review (no deduction)
+    observations: list[dict] = field(default_factory=list)  # drawing inventory (every mark, categorised)
 
     @property
     def included_m2(self) -> float:
@@ -1043,6 +1044,12 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
                                  if (t.get("leader") or t.get("step_depth"))
                                  and plan_box.contains(fitz.Point(t["x"], t["y"]))],
                        stairs=stair_candidates(pg, drawings, n, plan_box))
+    try:
+        from app.extract import observations as _obs
+        res.observations = _obs.build(pg, drawings, tags=all_tags, cols=cols, stairs=res.stairs, uno=uno,
+                                      plan_box=plan_box, words=words)
+    except Exception as exc:  # the inventory is review support; never block measuring
+        res.notes.append(f"drawing inventory not built: {exc}")
     if not dflt:
         res.notes.append("No slab UNO found on the sheet (e.g. '250 POST TENSIONED SLAB UNO') - untagged areas have no thickness")
     if overlay_path:
@@ -1051,6 +1058,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             res.overlay_png = overlay_path
             _geometry.runs = runs + beams
             _geometry.held = held_features(res)
+            _geometry.observations = res.observations
             _geometry(pg, full, merged, cols, n, overlay_path)
         except Exception as exc:  # overlay is a convenience only
             res.notes.append(f"overlay not drawn: {exc}")
@@ -1180,8 +1188,38 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
         held.append({**{k: v for k, v in h.items() if k not in ("point", "rect")},
                      "point": [round(pt.x, 1), round(pt.y, 1)],
                      "rect": [round(rr.x0, 1), round(rr.y0, 1), round(rr.x1, 1), round(rr.y1, 1)] if rr else None})
+    obs = []
+    for o in getattr(_geometry, "observations", []) or []:
+        rr = fitz.Rect(*o["r"]) * M
+        obs.append({**o, "r": [round(rr.x0, 1), round(rr.y0, 1), round(rr.x1, 1), round(rr.y1, 1)]})
+    for z in out:                                   # openings: each deduction is an observation too
+        for dd in z.get("deductions", []):
+            xs = [q[0] for q in dd["ring"]]; ys = [q[1] for q in dd["ring"]]
+            obs.append({"kid": "opn", "label": dd["id"], "cat": "Penetration", "parent": "CAT-OPEN",
+                        "subtype": "Deducted opening (void / crossed box)",
+                        "meaning": f"Opening {dd['id']} inside slab zone {z['mark']}: {dd['area_m2']} m² deducted, edge {dd['perimeter_m']} m.",
+                        "basis": "Void inside the traced concrete outline.", "role": "Feature", "status": "Observed",
+                        "reference": "Penetration / opening drawings; confirm it is a real opening, not a cast-in zone",
+                        "correlation": "Measured on the plan", "review": "Proposed; pending user review",
+                        "r": [min(xs), min(ys), max(xs), max(ys)], "view": "Main plan / callouts", "zone": z["mark"]})
+    order = ["CAT-SCOPE", "CAT-SLAB", "CAT-THICK", "CAT-WALL", "CAT-EDGE", "CAT-JOINT", "CAT-STEP", "CAT-FOLD", "CAT-COLUMN",
+             "CAT-BEAM", "CAT-STEEL", "CAT-OPEN", "CAT-STAIR", "CAT-GRID", "CAT-DETAIL", "SUPPORTING", "UNCLASSIFIED"]
+    obs.sort(key=lambda o: (order.index(o["parent"]) if o["parent"] in order else 99, round(o["r"][1] / 40), o["r"][0]))
+    counter: dict[str, int] = {}
+    for o in obs:                                   # stable, readable IDs: COL-03, SEC-07 ...
+        k = o.pop("kid", "obs").upper()
+        counter[k] = counter.get(k, 0) + 1
+        o["id"] = f"{k}-{counter[k]:02d}"
+    for t_, gx, gy in getattr(_grid_bubbles, "points", []):   # grid bubbles (already in view coordinates)
+        obs.append({"id": f"GRD-{t_}", "label": f"Grid {t_}", "cat": "Grid", "parent": "CAT-GRID",
+                    "subtype": "Letter grid" if t_.isalpha() else "Number grid",
+                    "meaning": f"Grid line {t_}: setting-out datum used to locate zones and marks (e.g. 'grid E-F / 3-4').",
+                    "basis": "Lettered / numbered bubble aligned with the other grid bubbles.", "role": "Reference",
+                    "status": "Observed", "reference": "General arrangement setting-out", "correlation": "Grid row aligned",
+                    "review": "Proposed; pending user review", "r": [gx - 10, gy - 10, gx + 10, gy + 10],
+                    "view": "Main plan / callouts"})
     geo = {"width": pg.rect.width, "height": pg.rect.height, "scale": scale, "image": clean.name,
-           "zones": out, "columns": colmarks, "runs": runs, "held": held}
+           "zones": out, "columns": colmarks, "runs": runs, "held": held, "observations": obs}
     base.with_suffix(".json").write_text(json.dumps(geo))
 
 
@@ -1214,7 +1252,9 @@ def _grid_bubbles(pg, M) -> dict:
         if len(row) < 3:
             return {}
         other = 1 if along == 2 else 2
+        _grid_bubbles.points += row
         return {it[0]: it[other] for it in row}
+    _grid_bubbles.points = []
     return {"x": aligned(letters, 2), "y": aligned(numbers, 1)}
 
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -782,6 +784,7 @@ def level_drawing(pid: int, floor: str, s: Session = DB) -> dict:
             "revision": lvinfo.get("revision", {}), "pours": lvinfo.get("pours", {"count": 1}), "uno": lvinfo.get("uno"),
             "amendments": lvinfo.get("amendments", []),
             "ai": __import__("app.review.explain", fromlist=["ai_status"]).ai_status(s.get(Project, pid)),
+            "observations": _observations(s, pid, floor),
             "held": __import__("app.review.levels", fromlist=["held_zones"]).held_zones(
                 [sh for sh in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor,
                                                         Sheet.review_status != "n/a")).all()],
@@ -1015,6 +1018,54 @@ class RegistryDecisionIn(BaseModel):
     reason: str
     version: int
     wording: Optional[str] = None
+
+
+_SHEET_NUMBERS: dict[int, dict[str, int]] = {}
+
+
+def _sheet_numbers(s: Session, pid: int) -> dict[str, int]:
+    """Drawing number (last 5 digits) -> sheet id for every page uploaded to the tender (cached)."""
+    import pymupdf as fitz
+
+    from app.extract.drawing_engine import title_block
+    out: dict[str, int] = {}
+    for d in s.exec(select(Drawing).where(Drawing.project_id == pid)).all():
+        if d.id not in _SHEET_NUMBERS:
+            m: dict[str, int] = {}
+            try:
+                doc = fitz.open(d.stored_path)
+                sheets = {sh.page_index: sh.id for sh in s.exec(select(Sheet).where(Sheet.drawing_id == d.id)).all()}
+                for i in range(doc.page_count):
+                    num = title_block(doc[i]).get("drawing_number", "")
+                    mm = re.search(r"(\d{5})\s*$", num or "")
+                    if mm and i in sheets:
+                        m[mm.group(1)] = sheets[i]
+            except Exception:  # noqa: BLE001 - links are a convenience
+                pass
+            _SHEET_NUMBERS[d.id] = m
+        out.update(_SHEET_NUMBERS[d.id])
+    return out
+
+
+def _observations(s: Session, pid: int, floor: str) -> list:
+    """The drawing inventory of the level's measured sheet, with section callouts linked to the
+    section sheet in the same tender when it was uploaded."""
+    import json as _json
+    sh = next((x for x in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor,
+                                                     Sheet.extractor == "drawing", Sheet.review_status != "n/a")).all()
+               if x.render_path), None)
+    if sh is None:
+        return []
+    g = Path(sh.render_path).with_suffix(".json")
+    if not g.exists():
+        return []
+    obs = _json.loads(g.read_text()).get("observations") or []
+    if any(o.get("section") for o in obs):
+        nums = _sheet_numbers(s, pid)
+        for o in obs:
+            if o.get("section"):
+                o["section"]["sheet_id"] = nums.get(o["section"]["sheet"])
+    return obs
 
 
 class AiConsentIn(BaseModel):

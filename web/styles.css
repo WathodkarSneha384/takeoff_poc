@@ -363,3 +363,24 @@ h1, h2, h3 { color: var(--ink); letter-spacing: -0.01em; }
 .pv-side .taxon, .taxon { display: inline-block; font-size: 11.5px; font-weight: 600; color: var(--brand-ink); background: var(--brand-soft); border: 1px solid var(--brand-line); border-radius: 6px; padding: 1px 7px; margin: 2px 0 4px; }
 .tbl.gl.reg td { vertical-align: top; }
 #plan-view.light .pv-side .exc.ai { border-color: #c7b8f5; background: #f8f5ff; }
+
+/* drawing references */
+#plan-view .refbar { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; width: 100%; }
+#plan-view .refchips { display: flex; flex-wrap: wrap; gap: 6px; }
+#plan-view .refchips button { padding: 6px 10px; font-size: 13.5px; background: #fff; border: 1px solid #e2ded8; border-radius: 8px; }
+#plan-view .refchips button b { color: var(--brand-ink); margin-left: 3px; }
+#plan-view .refchips button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+#plan-view .refchips button.on b { color: #fff; }
+#plan-view .refchips button:disabled { opacity: .45; }
+#plan-view .refbar input { min-width: 240px; }
+#pv-stats:has(.refbar) { display: block; }
+#pv-svg circle.refpt { fill: #1e5fb4; fill-opacity: .85; stroke: #fff; stroke-width: 2; cursor: pointer; }
+#pv-svg circle.refpt.cand { fill: #e0a04a; }
+#pv-svg circle.refpt.on { fill: #e07b06; stroke-width: 3; }
+.pv-side .reflist { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.pv-side .refrow { display: block; width: 100%; text-align: left; border: 0 !important; border-bottom: 1px solid var(--line) !important; border-radius: 0 !important; background: #fff !important; padding: 7px 10px; font-size: 13px; }
+.pv-side .refrow span { display: block; color: var(--muted); font-size: 12px; }
+.pv-side .refrow.on { background: var(--brand-soft) !important; }
+dialog.secdlg { width: 92vw; height: 88vh; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+dialog.secdlg .secscroll { height: calc(100% - 46px); overflow: auto; margin-top: 8px; background: #f6f4f1; }
+dialog.secdlg img { width: 100%; display: block; }
