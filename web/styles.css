@@ -423,3 +423,5 @@ details.ws > summary { cursor: pointer; color: #b45f06; font-weight: 600; font-s
 details.ws.sub2 { margin: 4px 0 8px; } details.ws.sub2 > summary { font-weight: 500; font-size: 12px; }
 .wstable { max-height: 260px; overflow: auto; border: 1px solid #eee3d2; border-radius: 6px; margin: 4px 0; }
 .wstable table { width: 100%; } .wstable th { position: sticky; top: 0; background: #faf5ec; }
+button.refbtn { display: block; width: 100%; text-align: left; margin: 3px 0; padding: 5px 8px; border: 1px solid #eee3d2; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; }
+button.refbtn:hover { border-color: #e07b06; background: #fffaf2; }

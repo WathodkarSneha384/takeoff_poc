@@ -1965,6 +1965,7 @@ function zoneWorksheet(z, d) {
     ${deds.length ? `<details class="ws sub2"><summary>Deduction calculations (${deds.length})</summary>
       ${deds.map((x) => { const pw = polygonWork(x.ring, mpp, `${x.id} · ${dedKind(x, d) === "stair" ? "stair void" : "opening"}`); return pw.html + `<p class="small muted">Deducted by cell count: ${M2(x.area_m2)} (the traced outline runs through the edge-cell centres; whole cells add ${(x.area_m2 - pw.area).toFixed(2)} m² along its edge).</p>`; }).join("")}</details>` : ""}
     <p class="wsline"><b>${M2(gross)}</b>${deds.length ? ` − ${deds.map((x) => x.area_m2.toFixed(2)).join(" − ")}` : ""}${corr.length ? ` ${corrSum >= 0 ? "−" : "+"} ${Math.abs(corrSum).toFixed(2)}` : ""} = <b>${M2(z.area_m2)}</b> net → ${esc(z.row)} (rounded after calculating).</p>
+    ${heldIn([z], d)}${boundaryRefs(z, d)}
   </div>`;
 }
 function groupWorksheet(row, zs, d, r) {
@@ -1988,7 +1989,12 @@ function groupWorksheet(row, zs, d, r) {
         [`Explicitly tagged ${esc(d.uno?.slab?.thickness || "")} mm (${tag.length} zone${tag.length !== 1 ? "s" : ""})`, `+${M2(tn)}`],
         ["Combined draft area", `<b>${M2(dn + tn)}</b>`, "tot"]])}
       <p class="wsline">${M2(foot)} − ${(other).toFixed(2)} − ${(gross - net).toFixed(2)} = <b>${M2(dn + tn)}</b> (rounded after calculating).</p>
-      <p class="small muted">UNO note: “${esc(d.uno?.slab?.text || "")}”. Default applies only to untagged slab; local tags and other thicknesses are subtracted once.</p></details>`;
+      <p class="small muted">UNO note: “${esc(d.uno?.slab?.text || "")}”. Default applies only to untagged slab; local tags and other thicknesses are subtracted once.</p>
+      <details class="ws sub2"><summary>Area calculation and tagged sections</summary>
+        ${facts([...def.map((z) => [`${z.mark} · ${esc(z.location || "")} · untagged (UNO)`, z.include ? `${M2(z.area_m2)} included` : "Left out"]),
+                 ...tag.map((z) => [`${z.mark} · ${esc(z.location || "")} · tag ${esc(z.tag || "")}`, z.include ? `${M2(z.area_m2)} included` : "Held / left out"])])}
+        <p class="wsline">${M2(dn)} + ${tn.toFixed(2)} = <b>${M2(dn + tn)}</b> (rounded after calculation).</p></details>
+      ${heldIn(zs, d, "Marked areas and boundary references")}</details>`;
   }
   return `<div class="ws"><div class="wsh">${esc(tabLabel(row))} summary</div>
     ${facts([["Group gross", M2(gross)],
@@ -2015,4 +2021,22 @@ function runWorksheet(run, d, how) {
     <div class="wsh">Measurement method</div>
     <p class="small muted">Plan coordinates in PDF points × ${mpp.toFixed(6)} m (1:${d.scale}). ${how}.</p><p class="small">${steps}</p>
     ${run.item_total != null ? `<p class="wsline">Class total ${esc(runName(run))}: <b>${fmt(run.item_total, 2)} m</b> across ${(d.runs || []).filter((x) => x.item_id === run.item_id).length} run(s).</p>` : ""}</div>`;
+}
+
+// held zones that sit inside these zones: listed with the calculation, never added or deducted until decided
+function heldIn(zs, d, title) {
+  const hs = (d.held || []).filter((h) => h.rect && zs.some((z) => inZone(z, (h.rect[0] + h.rect[2]) / 2, (h.rect[1] + h.rect[3]) / 2)));
+  if (!hs.length) return "";
+  return `<details class="ws sub2" ${title ? "" : "open"}><summary>${title || "Held zones in this area"} (${hs.length})</summary>
+    <p class="small muted">Held for review - none of these changes the area above until a reviewer decides it.</p>
+    ${hs.map((h) => `<button class="refbtn" onclick="pvTab('Held zones');pvSelectHeld('${h.id}')"><b>${esc(h.subtype)}${h.label ? " " + esc(h.label) : ""}</b> · ${h.open ? "open" : esc(h.decision || "decided")}${h.ai ? ` · AI: ${esc(h.ai.classification || "")}` : ""}</button>`).join("")}</details>`;
+}
+// the drawing marks that define or explain this zone's boundary and thickness
+function boundaryRefs(z, d) {
+  const keep = ["CAT-THICK", "CAT-STEP", "CAT-EDGE", "CAT-FOLD", "CAT-DETAIL", "CAT-SCOPE", "CAT-OPEN", "CAT-STAIR", "CAT-WALL"];
+  const rs = refAll().filter((o) => !o.run && keep.includes(o.parent) && inZone(z, (o.r[0] + o.r[2]) / 2, (o.r[1] + o.r[3]) / 2));
+  if (!rs.length) return "";
+  return `<details class="ws sub2"><summary>Boundary references (${rs.length})</summary>
+    <p class="small muted">Drawing marks inside this zone. Evidence only - they explain the boundary and thickness, they are not quantities.</p>
+    ${rs.slice(0, 30).map((o) => `<button class="refbtn" onclick="pvTab('References');pvRef('${o.id}')"><b>${esc(o.id)}</b> · ${esc(o.label)} <span class="small muted">${esc(CAT_NAMES[o.parent] || o.parent)} › ${esc(o.subtype)}</span></button>`).join("")}</details>`;
 }
