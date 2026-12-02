@@ -1,0 +1,78 @@
+"""Generic drawing intelligence vs customer profile (synthetic drawings only - no client material)."""
+import pytest
+
+fitz = pytest.importorskip("pymupdf")
+from app.extract import drawing_engine as eng  # noqa: E402
+from app.profiles import get_profile  # noqa: E402
+from tests.test_registry_rules import _sheet  # noqa: E402
+
+CTX = {"uno_thickness": "250", "total_area_m2": 1000.0}
+
+
+def _f(area=50.0, tags=(), words="", hatch=0.0):
+    return {"area_m2": area, "tags": [dict(text=t, t=v, kind=k) for t, v, k in tags], "words": words, "hatch_frac": hatch}
+
+
+def test_ces_profile_rules():
+    ces = get_profile("ces")
+    assert get_profile().name == "ces"                                         # configured default
+    big = ces.classify_region(_f(600, [("300", "300", "hex")]), CTX)
+    assert (big.kind, big.thickness, big.include) == ("callout", "250", True)    # uno_first: title wins in the main slab
+    rc = ces.classify_region(_f(40, [("250 RC", "250", "rc")]), CTX)
+    assert rc.kind == "rc" and not rc.include                                   # rc_out
+    hat = ces.classify_region(_f(40, hatch=0.2), CTX)
+    assert hat.kind == "excluded" and not hat.include                           # hatched_out
+    bo = ces.classify_region(_f(40, words=" BY OTHERS"), CTX)
+    assert not bo.include and "others" in bo.reason
+    ext = ces.classify_region(_f(40, [("PS1-150", "150", "ext")]), CTX)
+    assert ext.kind == "ext" and ces.slab_category(ext.kind) == "slab_pt_fp_ext"
+    assert ces.fold_min_mm == 60
+
+
+def test_generic_profile_is_physical_only():
+    g = get_profile("generic")
+    assert g.classify_region(_f(40, [("250 RC", "250", "rc")]), CTX).include       # RC is a fact, not an exclusion
+    assert g.classify_region(_f(40, hatch=0.2), CTX).include                        # hatching is reported, not applied
+    loc = g.classify_region(_f(600, [("300", "300", "hex")]), CTX)
+    assert loc.thickness == "300"                                                    # the drawing's own designation
+    unk = g.classify_region(_f(40), {"uno_thickness": "", "total_area_m2": 100})
+    assert unk.thickness == "" and unk.kind == "unknown"                             # never invented
+
+
+def test_same_physical_facts_under_both_profiles(tmp_path):
+    p = _sheet(tmp_path / "pf.pdf", tags=[(450, 250, "300")], second_slab=True)
+    a = eng.measure_page(str(p), 0, "", profile=get_profile("ces"))
+    b = eng.measure_page(str(p), 0, "", profile=get_profile("generic"))
+    assert a.ok and b.ok
+    assert round(sum(z.area_m2 for z in a.zones), 1) == round(sum(z.area_m2 for z in b.zones), 1)
+    fa = sorted(str(z.facts["designations"]) for z in a.zones)
+    fb = sorted(str(z.facts["designations"]) for z in b.zones)
+    assert fa == fb and any("300" in x for x in fa)
+
+
+def test_inspector_handover_package(tmp_path):
+    from fastapi.testclient import TestClient
+    from sqlmodel import Session
+    from app.db import engine
+    from app.main import app
+    from app.models import Drawing, Project, Sheet
+    p = _sheet(tmp_path / "ho.pdf", tags=[(450, 250, "300")], stairs=[(150, 150)], stair_labels=[(150, 140, "STAIR 01")])
+    eng.measure_page(str(p), 0, str(tmp_path / "ho_measured.png"))
+    with Session(engine) as s:
+        pr = Project(name="ho"); s.add(pr); s.commit(); s.refresh(pr)
+        d = Drawing(project_id=pr.id, filename="ho.pdf", stored_path=str(p), file_type="pdf", status="extracted"); s.add(d); s.commit(); s.refresh(d)
+        s.add(Sheet(drawing_id=d.id, project_id=pr.id, floor="L3", title="LEVEL 3 PLAN", extractor="drawing",
+                    render_path=str(tmp_path / "ho_measured.png")))
+        s.commit()
+        pid = pr.id
+    with TestClient(app) as c:
+        pkg = c.get(f"/api/projects/{pid}/inspector").json()
+        assert pkg["schema"].startswith("solvrr.inspector") and pkg["profile_applied"] == "ces"
+        slabs = [e for e in pkg["elements"] if e["category"] == "slab"]
+        assert slabs and all(e["status"] in ("verified", "provisional", "held") for e in slabs)
+        assert all("estimate" in e and "in_totals" in e["estimate"] for e in slabs)     # estimate kept apart
+        assert all(e["length_m"] is None and e["count"] is None for e in slabs)          # null, never 0
+        assert any(e["category"] == "stair" and e["status"] == "held" for e in pkg["elements"])
+        assert any(x["kind"] == "scale_from_note" for x in pkg["exceptions"])
+        csv = c.get(f"/api/projects/{pid}/inspector.csv")
+        assert csv.status_code == 200 and csv.text.startswith("element_id,")
