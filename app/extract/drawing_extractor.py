@@ -54,13 +54,15 @@ class DrawingExtractor:
         overlay = ""
         if sheet.render_path:
             overlay = str(Path(sheet.render_path).with_name(Path(sheet.render_path).stem + "_measured.png"))
-        m = eng.measure_page(sheet.meta["pdf_path"], sheet.page_index, overlay)
+        from app.profiles import get_profile
+        prof = get_profile()
+        m = eng.measure_page(sheet.meta["pdf_path"], sheet.page_index, overlay, profile=prof)
         if not m.ok:
             res.warnings.append({"code": "NOT_MEASURABLE", "message": "; ".join(m.notes) or "could not measure"})
             return res
         if m.overlay_png:
             sheet.render_path = m.overlay_png
-        main_cat = cfg.get("main_slab_category", "slab_pt_fp")
+        main_cat = prof.slab_category("default")
         dflt = m.default_thk
         res.default_slab = (main_cat, dflt) if dflt else None
         if not dflt:
@@ -74,7 +76,7 @@ class DrawingExtractor:
             conf = 1.0 if z.kind == "default" else (0.8 if z.kind == "min" and z.include else 0.5)
             note = z.reason or ("main slab" if z.kind == "default" else f"zone tagged {z.tag}")
             res.items.append(ExtractedItem(
-                category=main_cat + "_ext" if z.kind == "ext" else main_cat, size=size or "", area_m2=z.area_m2, basis="measured", confidence=conf,
+                category=prof.slab_category(z.kind), size=size or "", area_m2=z.area_m2, basis="measured", confidence=conf,
                 notes=note,
                 evidence={"source": "drawing", "zone": z.id, "zone_kind": z.kind, "tag": z.tag, "pour": 1,
                           "include": z.include, "reason": z.reason, "scale": m.scale,
@@ -96,11 +98,11 @@ class DrawingExtractor:
             res.warnings.append({"code": "NO_COLUMN_TAGS", "message": "No column tags found on the plan"})
         if m.edge_m:
             res.items.append(ExtractedItem(
-                category="edge_reo", length_m=m.edge_m, confidence=float(cfg.get("edge_reo_confidence", 0.6)),
+                category="edge_reo", length_m=m.edge_m, confidence=float(prof.edge_reo_confidence),
                 notes="slab edge + opening edges (estimate)", evidence={"source": "drawing", "estimate": True}))
         # one item per class (folds by setdown, beams by section, all joints); every run stays
         # visible on the drawing and points at its item
-        min_fold = int(cfg.get("fold_min_mm", 60))
+        min_fold = int(prof.fold_min_mm)
         names = {"fold": "fold (setdown)", "cj": "construction joint", "beam": "beam / band"}
         groups: dict[tuple, list[int]] = {}
         small: list[int] = []

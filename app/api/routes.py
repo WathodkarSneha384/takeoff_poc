@@ -1192,6 +1192,29 @@ def held_explain(pid: int, floor: str, hid: str, s: Session = DB) -> dict:
         raise HTTPException(502, f"AI call failed: {str(e)[:150]} {body[:200]}")
 
 
+@router.get("/projects/{pid}/inspector")
+def inspector_package(pid: int, s: Session = DB) -> dict:
+    """Drawing Inspector handover: register, dictionary, elements (physical + estimate kept apart), exceptions."""
+    from app.inspector import project_handover
+    _get(s, Project, pid)
+    return project_handover(s, pid)
+
+
+@router.get("/projects/{pid}/inspector.csv")
+def inspector_csv(pid: int, s: Session = DB):
+    import csv
+    import io
+
+    from fastapi.responses import Response
+
+    from app.inspector import elements_table, project_handover
+    p = _get(s, Project, pid)
+    buf = io.StringIO()
+    csv.writer(buf).writerows(["" if v is None else v for v in r] for r in elements_table(project_handover(s, pid)))
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{p.tender_ref or pid} inspector elements.csv"'})
+
+
 @router.get("/registry")
 def registry_list(s: Session = DB) -> dict:
     """The learning registry: requirements, rules (with status, revision, history), categories and tests."""

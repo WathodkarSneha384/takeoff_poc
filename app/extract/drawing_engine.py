@@ -39,8 +39,7 @@ PT_M = 0.0254 / 72              # metres per point at 1:1
 MARKUP_FILLS = [(1.0, 0.93, 0.34), (0.75, 1.0, 1.0), (1.0, 1.0, 0.8), (0.25, 0.88, 0.82),
                 (1.0, 0.0, 0.0), (1.0, 0.41, 0.12)]
 DEFAULT_CONCRETE = (0.94, 0.94, 0.94)
-EXCLUDE_WORDS = {"BONDEK": "Bondek / composite deck - outside the PT slab",
-                 "BY OTHERS": "Shown as work by others"}
+from app.profiles.ces import EXCLUDE_WORDS  # noqa: E402,F401 - kept for older imports; the rule lives in the CES profile
 
 
 @dataclass
@@ -55,6 +54,7 @@ class Zone:
     perimeter_m: float = 0.0
     centre: tuple[float, float] = (0, 0)
     cells: list[int] = field(default_factory=list)
+    facts: dict = field(default_factory=dict)   # physical evidence (designations, words, hatching) - profile-free
 
 
 @dataclass
@@ -78,6 +78,9 @@ class SheetMeasure:
     stairs: list[dict] = field(default_factory=list)    # stair graphics / labels held for review (no deduction)
     observations: list[dict] = field(default_factory=list)  # drawing inventory (every mark, categorised)
     edge_parts: list[dict] = field(default_factory=list)  # edge reo: slab outline(s) + each penetration perimeter
+    slab_source: str = ""      # how the slab was found: fill | outline_marks | thickness_boxes
+    legend: dict = field(default_factory=dict)            # the sheet's own slab dictionary ('GS-230 DENOTES ...')
+    unresolved_marks: list[dict] = field(default_factory=list)  # slab marks without a closed boundary (held)
 
     @property
     def included_m2(self) -> float:
@@ -1043,8 +1046,41 @@ def _outline_mask(drawings, W, H, marks, mpp):
     return m, unresolved
 
 
+# ------------------------------------------------------------------ physical facts of a region
+SCOPE_TERMS = ("BONDEK", "BY OTHERS", "EXISTING", "HERITAGE", "SUBSTATION", "LANDSCAP", "PAVING", "VOID", "RAMP")
+
+
+def _facts_summary(fs: list[dict]) -> dict:
+    """What the drawing shows inside a region, free of any customer rule: the designations found
+    (text, thickness, system), scope terms written inside, and the share that is cross-hatched."""
+    tags, words, area, hatch = [], "", 0.0, 0.0
+    for f in fs:
+        for t in f.get("tags", []):
+            tags.append({"text": t.get("text", ""), "thickness_mm": t.get("t"), "system": t.get("kind", ""),
+                         "slab_mark": bool(t.get("slab_mark"))})
+        words += " " + f.get("words", "")
+        area += f.get("area_m2", 0.0)
+        hatch += f.get("hatch_frac", 0.0) * f.get("area_m2", 0.0)
+    return {"designations": tags, "scope_terms": sorted({w for w in SCOPE_TERMS if w in words.upper()}),
+            "hatched_share": round(hatch / area, 3) if area else 0.0, "area_m2": round(area, 2)}
+
+
+def _merge_facts(a: dict, b: dict) -> dict:
+    area = (a.get("area_m2") or 0) + (b.get("area_m2") or 0)
+    return {"designations": a.get("designations", []) + b.get("designations", []),
+            "scope_terms": sorted(set(a.get("scope_terms", [])) | set(b.get("scope_terms", []))),
+            "hatched_share": round(((a.get("hatched_share") or 0) * (a.get("area_m2") or 0)
+                                    + (b.get("hatched_share") or 0) * (b.get("area_m2") or 0)) / area, 3) if area else 0.0,
+            "area_m2": round(area, 2)}
+
+
 # ------------------------------------------------------------------ main
-def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> SheetMeasure:
+def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile=None) -> SheetMeasure:
+    """Read and measure one plan sheet. The reading is physical; `profile` (default: the configured
+    customer profile) only decides how each measured region is estimated - see app.profiles."""
+    if profile is None:
+        from app.profiles import get_profile
+        profile = get_profile()
     if fitz is None:
         return SheetMeasure(ok=False, notes=["drawing engine needs pymupdf, pillow, scipy"])
     doc = fitz.open(pdf_path)
@@ -1263,39 +1299,15 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
     hatch_frac = {i: float(hcnt[i]) / max(1.0, float(cnt[i])) for i in ids}
     zones: list[Zone] = []
     total_area = float(sum(areas.values())) or 1.0
+    ctx = {"uno_thickness": dflt, "total_area_m2": total_area}
     for cid in ids:
-        ts = cell_tags.get(cid, [])
-        txt = cell_words.get(cid, "")
-        reason = ""
-        if ts and dflt and areas[cid] >= 0.35 * total_area and not any(x["kind"] == "rc" for x in ts):
-            # a local callout sitting in the main slab: the main slab keeps the title's thickness
-            thk, tag, kind = dflt, " / ".join(sorted({x["text"] for x in ts})), "callout"
-            reason = f"Local tag ({tag}) inside the main slab - kept at {dflt} as the title says"
-        elif ts:
-            t = sorted(ts, key=lambda t: t["kind"] != "rc")[0]
-            thk, tag = t["t"], " / ".join(sorted({x["text"] for x in ts}))
-            kind = {"rc": "rc", "min": "min", "ext": "ext"}.get(t["kind"], "tagged")
-        else:
-            thk, tag, kind = dflt, "", "default"
-        include = True
-        if kind == "rc":
-            include, reason = False, "RC zone - kept outside the PT totals"
-        for word, why in EXCLUDE_WORDS.items():
-            if word in txt:
-                include, reason, kind = False, why, "excluded"
-        if _DEBUG: print("cell", cid, round(float(areas[cid]),1), thk, kind, round(float(hatch_frac.get(cid,0)),3))
-        if kind == "ext":
-            reason = f"External / paving slab ({tag}) per the sheet legend"
-        if hatch_frac.get(cid, 0) > 0.02 and kind in ("default", "min", "tagged"):
-            include, reason, kind = False, "Cross-hatched (by others / existing)", "excluded"
-        if kind == "min":
-            reason = f"Minimum-thickness tag ({tag}) - counted in the main slab unless you change it"
-        if kind == "callout" and not include:
-            pass
-        if kind == "tagged" and thk == dflt:
-            kind = "default"
-        zones.append(Zone(id=cid, area_m2=round(float(areas[cid]), 2), thickness=thk, tag=tag, kind=kind,
-                          include=include, reason=reason, cells=[cid]))
+        # physical evidence of the region; the profile decides what it means for the estimate
+        facts = {"area_m2": float(areas[cid]), "tags": cell_tags.get(cid, []), "words": cell_words.get(cid, ""),
+                 "hatch_frac": float(hatch_frac.get(cid, 0.0))}
+        it = profile.classify_region(facts, ctx)
+        if _DEBUG: print("cell", cid, round(float(areas[cid]),1), it.thickness, it.kind, round(facts["hatch_frac"],3))
+        zones.append(Zone(id=cid, area_m2=round(float(areas[cid]), 2), thickness=it.thickness, tag=it.tag, kind=it.kind,
+                          include=it.include, reason=it.reason, cells=[cid], facts=_facts_summary([facts])))
     # combine touching default zones; keep tagged/excluded zones separate (but merge same-tag neighbours).
     # Disconnected regions stay separate records (registry L-034 / L-038).
     sub_ = full[y0:y1, x0:x1]
@@ -1318,9 +1330,10 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
         if same and (z.kind == "default" or z.kind in ("excluded", "rc")):
             same.area_m2 = round(same.area_m2 + z.area_m2, 2)
             same.cells += z.cells
+            same.facts = _merge_facts(same.facts, z.facts)
             continue
         merged.append(Zone(id=0, area_m2=z.area_m2, thickness=z.thickness, tag=z.tag, kind=z.kind,
-                           include=z.include, reason=z.reason, cells=list(z.cells)))
+                           include=z.include, reason=z.reason, cells=list(z.cells), facts=dict(z.facts)))
     merged = [z for z in merged if z.area_m2 >= 0.5]
     for i, z in enumerate(merged):
         z.id = i + 1
@@ -1365,7 +1378,11 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
                                   "cue": "leader" if t.get("leader") else "step_depth"} for t in all_tags
                                  if (t.get("leader") or t.get("step_depth"))
                                  and plan_box.contains(fitz.Point(t["x"], t["y"]))],
-                       stairs=stair_candidates(pg, drawings, n, plan_box))
+                       stairs=stair_candidates(pg, drawings, n, plan_box),
+                       slab_source=("thickness_boxes" if marks and str(marks[0].get("code", ""))[:1].isdigit() else "outline_marks")
+                       if outline_mode else "fill",
+                       legend=slab_legend(pg),
+                       unresolved_marks=[{"text": u["text"], "x": u["x"], "y": u["y"], "why": u["why"]} for u in unresolved_marks])
     try:
         from app.extract import observations as _obs
         res.observations = _obs.build(pg, drawings, tags=all_tags, cols=cols, stairs=res.stairs, uno=uno,
@@ -1382,6 +1399,8 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             _geometry.held = held_features(res)
             _geometry.observations = res.observations
             _geometry.edge_parts = res.edge_parts
+            _geometry.reading = {"slab_source": res.slab_source, "uno": res.uno, "legend": res.legend,
+                                 "unresolved_marks": res.unresolved_marks, "profile": getattr(profile, "name", "")}
             _geometry(pg, full, merged, cols, n, overlay_path)
         except Exception as exc:  # overlay is a convenience only
             res.notes.append(f"overlay not drawn: {exc}")
@@ -1485,7 +1504,7 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
                     "gross_m2": round(z.area_m2 + sum(openings), 2), "envelope_m": env,
                     "location": _grid_location(grids, cpt.x, cpt.y),
                     "label": [round(lp.x, 1), round(lp.y, 1)], "polys": polys,
-                    "deductions": deds})
+                    "deductions": deds, "facts": z.facts})
     for z_ in out:                                  # IDs follow the zone mark once marks are known
         for n_, d_ in enumerate(z_["deductions"], start=1):
             d_["id"] = f"{z_['mark']}-D{n_}"
@@ -1548,6 +1567,7 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
                     "view": "Main plan / callouts"})
     geo = {"width": pg.rect.width, "height": pg.rect.height, "scale": scale, "image": clean.name,
            "zones": out, "columns": colmarks, "runs": runs, "held": held, "observations": obs,
+           "reading": getattr(_geometry, "reading", {}),
            "edge_parts": [dict(e, rect=_view_rect(e["rect"], M),
                                pts=[[round(q.x, 1), round(q.y, 1)] for q in (fitz.Point(x, y) * M for x, y in e.get("pts", []))])
                           for e in getattr(_geometry, "edge_parts", [])]}

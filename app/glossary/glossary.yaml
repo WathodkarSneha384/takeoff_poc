@@ -277,6 +277,10 @@ template:
 
 # Measuring straight from the drawing (vector CAD PDFs). The client's markups and text
 # boxes are kept only to compare against ("Compare with client" in step 4).
+# Customer profile applied on top of the generic drawing reading (app/profiles): ces | generic.
+# The drawing intelligence itself does not change per customer.
+profile: ces
+
 drawing_engine:
   enabled: true
   # sheets whose title matches one of these are measured ...
