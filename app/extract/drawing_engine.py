@@ -78,7 +78,9 @@ class SheetMeasure:
     stairs: list[dict] = field(default_factory=list)    # stair graphics / labels held for review (no deduction)
     observations: list[dict] = field(default_factory=list)  # drawing inventory (every mark, categorised)
     edge_parts: list[dict] = field(default_factory=list)  # edge reo: slab outline(s) + each penetration perimeter
-    slab_source: str = ""      # how the slab was found: fill | outline_marks | thickness_boxes
+    slab_source: str = ""      # slab reader used: fill | outline_marks | thickness_boxes
+    column_source: str = ""    # column reader used: circle_tags | schedule_marks | none
+    dictionary: dict = field(default_factory=dict)        # the sheet's own dictionary, built first
     legend: dict = field(default_factory=dict)            # the sheet's own slab dictionary ('GS-230 DENOTES ...')
     unresolved_marks: list[dict] = field(default_factory=list)  # slab marks without a closed boundary (held)
 
@@ -1092,81 +1094,21 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     n = sheet_scale(pg)
     mpp = PT_M * n
     px_m2 = (mpp / S) ** 2
-    concrete = concrete_colour(pg, drawings)
     W, H = int(pg.mediabox.width * S) + 4, int(pg.mediabox.height * S) + 4
 
-    # 1. concrete mask (painter's order: concrete fill on, large white areas off)
-    im = Image.new("L", (W, H), 0)
-    dr = ImageDraw.Draw(im)
-    for p in drawings:
-        f = p.get("fill")
-        if f is None:
-            continue
-        f = tuple(round(x, 2) for x in f)
-        if _near(f, MARKUP_FILLS) and not _near(f, [concrete]):
-            continue
-        r = p["rect"]
-        if _near(f, [concrete], 0.015):
-            val = 255
-        elif _near(f, [(1.0, 1.0, 1.0)], 0.01):
-            if r.width * r.height * mpp * mpp < 1.5:      # text masks / tag backgrounds
-                continue
-            val = 0
-        else:
-            continue
-        for poly in _polys(p):
-            dr.polygon([(x * S, y * S) for x, y in poly], fill=val)
-    # crossed boxes = openings (lift/stair voids, penetrations >= 0.6 m)
-    diags: dict = {}
-    for p in drawings:
-        for it in p["items"]:
-            if it[0] != "l":
-                continue
-            a, b = it[1], it[2]
-            if abs(a.x - b.x) < 6 or abs(a.y - b.y) < 6:
-                continue
-            key = (round(min(a.x, b.x) / 2), round(min(a.y, b.y) / 2), round(max(a.x, b.x) / 2), round(max(a.y, b.y) / 2))
-            diags.setdefault(key, set()).add((b.y - a.y) * (b.x - a.x) > 0)
-    for k, v in diags.items():
-        if len(v) == 2:
-            x0, y0, x1, y1 = [c * 2 for c in k]
-            if (x1 - x0) * mpp >= 0.6 and (y1 - y0) * mpp >= 0.6:
-                dr.rectangle([x0 * S, y0 * S, x1 * S, y1 * S], fill=0)
-    m = np.array(im) > 0
-    del im, dr
-    outline_mode, marks, unresolved_marks, regions = False, [], [], None
-    image_mode = False
-    if np.count_nonzero(m) * px_m2 < 20:
-        im_m = None   # raster shading marks band beams on the sheets seen so far (AE), not the slab - not used as slab
-        if im_m is not None and np.count_nonzero(im_m) * px_m2 >= 20:
-            # concrete shading supplied as a translucent raster under the linework (AE / Revit exports)
-            for k_, v in diags.items():
-                if len(v) == 2:
-                    x0_, y0_, x1_, y1_ = [c * 2 for c in k_]
-                    if (x1_ - x0_) * mpp >= 0.6 and (y1_ - y0_) * mpp >= 0.6:
-                        im_m[int(y0_ * S):int(y1_ * S), int(x0_ * S):int(x1_ * S)] = False
-            m, image_mode = im_m, True
-    def _largest(mm):              # largest connected fill piece (m2), on a 1/4 grid
-        lb, k_ = ndi.label(mm[::4, ::4])
-        return float(np.bincount(lb.ravel())[1:].max()) * px_m2 * 16 if k_ else 0.0
-    if _largest(m) < 20:
-        marks = [mk for mk in slab_marks(pg) if mk["in_legend"]]
-        if not marks:
-            marks = box_marks(pg, drawings)
-            shade = _image_fill_mask(doc, pg, W, H, mpp) if marks else None
-            if shade is not None:      # boxes inside the band-beam shading give the band depth, not the slab
-                marks = [mk for mk in marks if not shade[min(H - 1, int(mk["y"] * S)), min(W - 1, int(mk["x"] * S))]]
-                del shade
-        if marks:
-            m, unresolved_marks = _outline_mask(drawings, W, H, marks, mpp)
-            for k_, v in diags.items():            # crossed boxes are still openings
-                if len(v) == 2:
-                    x0_, y0_, x1_, y1_ = [c * 2 for c in k_]
-                    if (x1_ - x0_) * mpp >= 0.6 and (y1_ - y0_) * mpp >= 0.6:
-                        m[int(y0_ * S):int(y1_ * S), int(x0_ * S):int(x1_ * S)] = 0
-            outline_mode = bool(m.any())
-            regions = m
-            m = m > 0
+    # 0. the sheet's own dictionary first: legends, UNO, swatch, schedules (nothing assumed)
+    from app.extract.dictionary import build_dictionary
+    from app.extract.readers import SheetContext, crossed_boxes, read_columns, read_slab
+    dic = build_dictionary(pg, drawings, n)
+    concrete = tuple(dic["concrete_swatch"])
+
+    # 1. the slab, by the reader the dictionary points to (fill / outline marks / thickness boxes)
+    ctx = SheetContext(doc=doc, pg=pg, drawings=drawings, W=W, H=H, mpp=mpp, px_m2=px_m2, dictionary=dic,
+                       crossed=crossed_boxes(drawings, mpp))
+    slab = read_slab(ctx)
+    m = slab.mask
+    outline_mode = slab.regions is not None
+    marks, unresolved_marks, regions = slab.marks, slab.unresolved, slab.regions
     m = ndi.binary_opening(m, iterations=1)
     # Memory: work per object slice (no full-sheet int64 temporaries) - a 1 GB host must fit.
     lab, k = ndi.label(m)
@@ -1261,7 +1203,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     del iy, ix, cl, cells
     hatch_px = np.array(hatch) > 0
 
-    uno = uno_notes(pg)
+    uno = dic["uno"]
     dflt = uno["slab"]["thickness"] if uno["slab"] else ""
     if _KEEP is not None:
         _KEEP.update(full=full, m=m, S=S, mpp=mpp, box=(y0, y1, x0, x1))
@@ -1367,10 +1309,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
             zone_at[(round(t["x"]), round(t["y"]))] = float(areas.get(int(full[yy, xx]), 0.0))
     beams = beam_candidates(pg, zone_at, [t for t in tags if plan_box.contains(fitz.Point(t["x"], t["y"]))],
                             words, mpp, dflt)
-    cols = [c for c in column_tags(pg, drawings)
-            if 0 <= int(c["y"] * S) < H and 0 <= int(c["x"] * S) < W]
-    if not cols:
-        cols = schedule_columns(pg, plan_box)
+    column_reader, cols = read_columns(pg, drawings, plan_box, W, H, S)
     res = SheetMeasure(ok=True, scale=n, default_thk=dflt, zones=merged, openings_m2=round(openings, 2),
                        columns=cols, walls=wall_candidates(pg, drawings, mpp), edge_m=round(edge, 2), edge_parts=edge_parts,
                        concrete_colour=concrete, runs=runs, beams=beams, sheet_info=title_block(pg), uno=uno,
@@ -1379,9 +1318,8 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
                                  if (t.get("leader") or t.get("step_depth"))
                                  and plan_box.contains(fitz.Point(t["x"], t["y"]))],
                        stairs=stair_candidates(pg, drawings, n, plan_box),
-                       slab_source=("thickness_boxes" if marks and str(marks[0].get("code", ""))[:1].isdigit() else "outline_marks")
-                       if outline_mode else "fill",
-                       legend=slab_legend(pg),
+                       slab_source=slab.reader, column_source=column_reader, dictionary=dic,
+                       legend=dic["slab_legend"],
                        unresolved_marks=[{"text": u["text"], "x": u["x"], "y": u["y"], "why": u["why"]} for u in unresolved_marks])
     try:
         from app.extract import observations as _obs
@@ -1399,7 +1337,8 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
             _geometry.held = held_features(res)
             _geometry.observations = res.observations
             _geometry.edge_parts = res.edge_parts
-            _geometry.reading = {"slab_source": res.slab_source, "uno": res.uno, "legend": res.legend,
+            _geometry.reading = {"slab_source": res.slab_source, "column_source": res.column_source,
+                                 "dictionary": res.dictionary, "uno": res.uno, "legend": res.legend,
                                  "unresolved_marks": res.unresolved_marks, "profile": getattr(profile, "name", "")}
             _geometry(pg, full, merged, cols, n, overlay_path)
         except Exception as exc:  # overlay is a convenience only
@@ -1511,7 +1450,8 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
     colmarks = []
     for c in cols:
         p = fitz.Point(c["x"], c["y"]) * M
-        colmarks.append({"label": c["label"], "kind": c["kind"], "x": round(p.x, 1), "y": round(p.y, 1)})
+        colmarks.append({"label": c["label"], "kind": c["kind"], "x": round(p.x, 1), "y": round(p.y, 1),
+                         **({"schedule": c["schedule"]} if c.get("schedule") else {})})
     runs = []
     for i, r in enumerate(getattr(_geometry, "runs", [])):
         pts = None

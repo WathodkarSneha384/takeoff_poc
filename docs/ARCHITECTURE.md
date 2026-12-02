@@ -12,10 +12,16 @@ apply one customer's estimating rules on top.
 ## 1. Drawing intelligence - customer-independent
 * **Register** - title block (incl. 'Drawing Title:' labels), number, revision, discipline
   (structural / architectural), level, sheet part (SHEET 1/2, BLOCK A), scale. `app/ingest/router.py`
-* **Dictionary** - read from each sheet: 'X DENOTES Y' slab legends, UNO notes, column schedule marks,
-  thickness-box legend. Never assumed from another drawing.
-* **Readers** for the slab, chosen by what the sheet shows: concrete fill (TTW), outline + legend
-  marks (Woolacotts), thickness boxes (AE). Columns: numbered circles or schedule marks (CC-A, BL1, SC-2).
+* **Dictionary first** (`app/extract/dictionary.py`) - built before anything is measured: every
+  'X DENOTES Y' legend line, the slab legend ('GS-230 DENOTES MIN 230 THICK P/T SLAB'), a thickness-box
+  legend, UNO notes, the CONCRETE swatch, the column schedule (mark + size) and the scale note.
+  Never assumed from another drawing.
+* **Readers** (`app/extract/readers.py`) - one per way a drawing shows the structure, chosen from the
+  dictionary. Slab: `fill` (concrete swatch fill, e.g. TTW), `outline_marks` (outlines named by legend
+  marks, e.g. Woolacotts), `thickness_boxes` (outlines with '200 PT' boxes, e.g. AE). Columns:
+  `circle_tags` ('C22', dashed = under, 'T' = transfer), `schedule_marks` ('CC-A', 'BL1', 'SC-2', sized
+  from the schedule). A new drawing style = a new reader class added to `SLAB_READERS`; the rest of
+  the engine, the handover and the profiles do not change. The reader used is recorded per sheet.
 * **Facts per region** (`Zone.facts`): designations found inside, scope terms, hatched share, area.
   These never depend on the customer.
 * **Handover** (`app/inspector/handover.py`, `GET /api/projects/{pid}/inspector` and `.csv`): every

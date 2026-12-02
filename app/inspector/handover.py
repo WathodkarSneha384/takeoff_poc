@@ -113,15 +113,20 @@ def _sheet_elements(pid: int, sh: Sheet, d: Drawing, geo: dict, items: list[Take
                         "formula": None, "evidence": {"centre": dd.get("centre")},
                         "status": "provisional", "status_reason": "Physical void inside the slab - confirm it is an opening, not a setdown",
                         "human_approval": "not reviewed", "estimate": {"profile": profile, "deducted": True}})
+    sched = {}
+    for r in ((reading.get("dictionary") or {}).get("column_schedule") or []):
+        sched[r["mark"]] = r["size"]
     for c in geo.get("columns", []):
         cat = {"steel": "steel_column", "under": "column_below"}.get(c.get("kind"), "column")
+        mk = (c.get("schedule") or "").split("-")[-1]
+        size = sched.get(c.get("schedule") or "") or sched.get(mk)
         els.append({**base, "element_id": f"S{sh.id}-COL-{c['label']}", "parent_id": None, "category": cat,
                     "designation": c.get("schedule") or c["label"], "description": {"column": "Column on this level",
                     "transfer": "Transfer column", "steel": "Steel column", "under": "Column of the level below (shown dashed / UNDER)"}.get(c.get("kind"), c.get("kind")),
                     "geometry": {"type": "point", "at": [c.get("x"), c.get("y")]}, "thickness_mm": None,
                     "gross_area_m2": None, "deduction_area_m2": None, "net_area_m2": None, "length_m": None, "count": 1,
                     "volume_m3": None, "unit": "nos", "basis": "one mark = one physical column", "formula": None,
-                    "evidence": {"mark": c["label"], "kind": c.get("kind")},
+                    "evidence": {"mark": c["label"], "kind": c.get("kind"), "schedule_size": size},
                     "status": "verified" if c.get("kind") != "under" else "rejected",
                     "status_reason": "Column mark on the plan" if c.get("kind") != "under" else "Belongs to the level below - not on this slab",
                     "human_approval": "not reviewed",
@@ -195,10 +200,20 @@ def _dictionary(geo: dict) -> list[dict]:
     for t in uno.get("other") or []:
         out.append({"symbol": "UNO", "meaning": t, "element": None, "thickness_mm": None, "system": None,
                     "source": "UNO note", "scope": "this sheet"})
-    marks = sorted({c.get("schedule") for c in geo.get("columns", []) if c.get("schedule")})
-    for mk in marks:
-        out.append({"symbol": mk, "meaning": "column type from the column schedule", "element": "column",
-                    "thickness_mm": None, "system": None, "source": "column schedule mark", "scope": "this sheet"})
+    dic = reading.get("dictionary") or {}
+    for r in dic.get("column_schedule") or []:
+        out.append({"symbol": r["mark"], "meaning": f"{r['type']} {r['size']}", "element": "column", "thickness_mm": None,
+                    "system": None, "size": r["size"], "source": "column schedule", "scope": "this sheet"})
+    if not dic.get("column_schedule"):
+        for mk in sorted({c.get("schedule") for c in geo.get("columns", []) if c.get("schedule")}):
+            out.append({"symbol": mk, "meaning": "column type mark (schedule not found on this sheet)", "element": "column",
+                        "thickness_mm": None, "system": None, "source": "column mark", "scope": "this sheet"})
+    if dic.get("thickness_box_legend"):
+        out.append({"symbol": "[ nnn ]", "meaning": "minimum slab thickness (box), PT / RC written beside it", "element": "slab",
+                    "thickness_mm": None, "system": None, "source": "sheet legend", "scope": "this sheet"})
+    for e in dic.get("denotes") or []:
+        out.append({"symbol": e["symbol"] or "(graphic symbol)", "meaning": e["meaning"], "element": None,
+                    "thickness_mm": None, "system": None, "source": "legend ('DENOTES')", "scope": "this sheet"})
     return out
 
 
@@ -231,7 +246,8 @@ def project_handover(s: Session, pid: int) -> dict:
         reg = _register(sh, d, geo, info)
         if geo is not None:
             reg["dictionary"] = _dictionary(geo)
-            reg["slab_source"] = (geo.get("reading") or {}).get("slab_source")
+            reg["slab_reader"] = (geo.get("reading") or {}).get("slab_source")
+            reg["column_reader"] = (geo.get("reading") or {}).get("column_source")
             items = s.exec(select(TakeoffItem).where(TakeoffItem.sheet_id == sh.id)).all()
             els, exc = _sheet_elements(pid, sh, d, geo, items, profile)
             elements += els

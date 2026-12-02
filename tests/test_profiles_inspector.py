@@ -76,3 +76,31 @@ def test_inspector_handover_package(tmp_path):
         assert any(x["kind"] == "scale_from_note" for x in pkg["exceptions"])
         csv = c.get(f"/api/projects/{pid}/inspector.csv")
         assert csv.status_code == 200 and csv.text.startswith("element_id,")
+
+
+def test_dictionary_first_and_reader_choice(tmp_path):
+    """The sheet's own legend decides the reader: fill sheets use the fill reader; a sheet whose
+    legend defines slab marks ('GS-230 DENOTES ...') and has no fill uses the outline-mark reader."""
+    from app.extract.dictionary import build_dictionary
+    p = _sheet(tmp_path / "d1.pdf", tags=[(450, 250, "300")])
+    m = eng.measure_page(str(p), 0, "")
+    assert m.slab_source == "fill" and m.dictionary["concrete_swatch"]
+    # outline-only sheet: a closed rectangle, a slab mark inside, the legend line, enough linework
+    doc = fitz.open(); pg = doc.new_page(width=1190, height=842)
+    sh = pg.new_shape()
+    sh.draw_rect(fitz.Rect(100, 100, 600, 400)); sh.finish(color=(0, 0, 0), width=1.0)
+    for i in range(320):
+        x = 700 + (i % 40) * 10; y = 500 + (i // 40) * 10
+        sh.draw_line((x, y), (x + 4, y)); sh.finish(color=(0, 0, 0), width=0.25)
+    sh.commit()
+    pg.insert_text((330, 250), "GS-230", fontsize=10)
+    pg.insert_text((700, 120), "GS-230 DENOTES MIN 230 THICK P/T SLAB ON GROUND", fontsize=8)
+    pg.insert_text((700, 140), "SCALE 1:100", fontsize=8)
+    out = tmp_path / "d2.pdf"; doc.save(str(out))
+    d = build_dictionary(fitz.open(str(out))[0], fitz.open(str(out))[0].get_drawings(), 100)
+    assert d["slab_legend"]["GS"]["thickness"] == "230" and d["slab_legend"]["GS"]["pt"]
+    m2 = eng.measure_page(str(out), 0, "")
+    assert m2.ok and m2.slab_source == "outline_marks"
+    z = max(m2.zones, key=lambda z: z.area_m2)
+    assert z.thickness == "230" and z.tag == "GS-230"
+    assert abs(z.area_m2 - (500 * 300) * (0.0254 / 72 * 100) ** 2) < 0.05 * (500 * 300) * (0.0254 / 72 * 100) ** 2
