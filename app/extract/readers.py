@@ -173,10 +173,10 @@ def read_slab(ctx: SheetContext, min_m2: float = 20.0) -> SlabReading:
 
 
 # ---- columns
-def read_columns(pg, drawings, plan_box, W, H, S) -> tuple[str, list]:
+def read_columns(pg, drawings, plan_box, W, H, S, schedule: list | None = None) -> tuple[str, list]:
     from app.extract import drawing_engine as eng
     cols = [c for c in eng.column_tags(pg, drawings) if 0 <= int(c["y"] * S) < H and 0 <= int(c["x"] * S) < W]
     if cols:
         return "circle_tags", cols
-    cols = eng.schedule_columns(pg, plan_box)
+    cols = eng.schedule_columns(pg, plan_box, schedule)
     return ("schedule_marks" if cols else "none"), cols

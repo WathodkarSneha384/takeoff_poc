@@ -81,6 +81,8 @@ class SheetMeasure:
     slab_source: str = ""      # slab reader used: fill | outline_marks | thickness_boxes
     column_source: str = ""    # column reader used: circle_tags | schedule_marks | none
     dictionary: dict = field(default_factory=dict)        # the sheet's own dictionary, built first
+    calibration: dict = field(default_factory=dict)       # scale note checked against dimension strings
+    regions: list[dict] = field(default_factory=list)     # physical slab regions (grouped from what is drawn)
     legend: dict = field(default_factory=dict)            # the sheet's own slab dictionary ('GS-230 DENOTES ...')
     unresolved_marks: list[dict] = field(default_factory=list)  # slab marks without a closed boundary (held)
 
@@ -795,7 +797,7 @@ def _ring_length(ring) -> float:
 
 
 # ------------------------------------------------------------------ columns named by a schedule (CC-A, BL1, SC-2)
-def schedule_columns(pg, plan_box) -> list[dict]:
+def schedule_columns(pg, plan_box, schedule: list | None = None) -> list[dict]:
     """Column marks that refer to the sheet's column schedule instead of a numbered circle tag:
     'CC-A' / 'PC-A' (concrete column type A), 'BL1' (blade column), 'SC-2' (steel column).
     Each label on the plan is one column; schedule and legend tables are ignored."""
@@ -803,10 +805,19 @@ def schedule_columns(pg, plan_box) -> list[dict]:
     box = fitz.Rect(box.x0 - box.width * 0.15, box.y0 - box.height * 0.7, box.x1 + box.width * 0.15, box.y1 + box.height * 0.7)
     words = pg.get_text("words")
     unders = [((u[0] + u[2]) / 2, (u[1] + u[3]) / 2) for u in words if u[4].upper() in ("UNDER", "BELOW", "U/S")]
+    from app.extract.dictionary import schedule_mark_set
+    # single letters ('A', 'B') are grid / text everywhere: they only count in their prefixed form (CC-A)
+    named = {mk for mk in schedule_mark_set(schedule or []) if len(mk) >= 2 and re.search(r"\d", mk)}
+    steel = {mk for r in (schedule or []) if "Steel" in r["type"] for mk in schedule_mark_set([r])}
+    rows = [tuple(r.get("row_at") or ()) for r in (schedule or [])]
     out = []
     for w in words:
         t = w[4]
-        if re.fullmatch(r"(?:CC|PC)-[A-Z]\d?", t):
+        if t in named:                                   # a mark the sheet's own column schedule defines
+            if any(rw and abs(w[0] - rw[0]) < 2 and abs(w[1] - rw[1]) < 2 for rw in rows):
+                continue                                 # the schedule's own row, not a column on the plan
+            kind = "steel" if t in steel else "column"
+        elif re.fullmatch(r"(?:CC|PC)-[A-Z]\d?", t):
             kind = "column"
         elif re.fullmatch(r"BL\d{1,2}", t):
             kind = "column"
@@ -882,6 +893,9 @@ def slab_legend(pg) -> dict:
         out[m.group(1)] = {"desc": desc.strip()[:200], "thickness": m.group(2)}
     for m in re.finditer(r"PAVING SLABS\s*'?([A-Z]{1,3}\d?)'?\s*TO BE\s*(\d{2,4})\s*THICK(.{0,160})", text):
         out.setdefault(m.group(1), {"desc": f"Paving slab {m.group(2)} thick{m.group(3)}".strip()[:200], "thickness": m.group(2)})
+    # "'RS1' SLAB TO BE 200 THICK REINFORCED CONCRETE SLAB"
+    for m in re.finditer(r"'([A-Z]{1,3}\d?)'\s*(?:'[A-Z]{1,3}\d?'\s*)?SLABS?\s+TO BE\s*(\d{2,4})\s*(?:MM\s*)?THICK(.{0,160})", text):
+        out.setdefault(m.group(1), {"desc": f"{m.group(2)} thick{m.group(3)}".strip()[:200], "thickness": m.group(2)})
     for k, v in out.items():
         d = v["desc"].upper()
         v.update(pt=bool(re.search(r"P/T|POST[- ]?TENSION", d)), rc=bool(re.search(r"REINFORCED", d)) and not re.search(r"P/T|POST", d),
@@ -889,11 +903,14 @@ def slab_legend(pg) -> dict:
     return out
 
 
+THICKNESS_BOX_LEGEND = (r"DENOTES\s+(?:MINIMUM\s+)?SLAB\s+THICKNESS|SLAB\s+THICKNESS\s+(?:IS\s+|AS\s+)?(?:DENOTED|SHOWN|NOTED)\s+ON\s+(?:THE\s+)?PLAN")
+
+
 def box_marks(pg, drawings) -> list[dict]:
     """Thickness boxes ('200' in a box, 'PT' / 'RC' beside it) when the sheet's legend says the box
     denotes the (minimum) slab thickness. Ranges ('180-220') are tapered slabs: the minimum is used."""
     text = re.sub(r"\s+", " ", pg.get_text()).upper()
-    if not re.search(r"DENOTES\s+(?:MINIMUM\s+)?SLAB\s+THICKNESS", text):
+    if not re.search(THICKNESS_BOX_LEGEND, text):
         return []
     words = pg.get_text("words")
     out = []
@@ -1043,9 +1060,84 @@ def _outline_mask(drawings, W, H, marks, mpp):
         for mk in marks:
             if mk.get("region") == lid0:
                 mk["group"] = gi
+    # enclosed regions touching a slab region that carry no slab mark: not counted (no designation, Inspector
+    # s.9) but reported, so an unallocated area is never silently dropped
+    near = ndi.binary_dilation(reg > 0, iterations=6) & (reg == 0)
+    for lid in set(int(v) for v in np.unique(lab[near]) if v) - taken - border:
+        sl = objs[lid - 1]
+        area = np.count_nonzero(lab[sl] == lid) * (mpp / S) ** 2
+        if area < 10 or (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) > 0.6 * lab.size:
+            continue
+        unresolved.append({"text": "(no slab mark)", "code": "", "x": (sl[1].start + sl[1].stop) / 2 / S,
+                           "y": (sl[0].start + sl[0].stop) / 2 / S, "area_m2": round(float(area), 1),
+                           "why": f"enclosed region of {area:.0f} m2 next to the slab with no slab mark - not counted"})
     del lab
     m = reg
     return m, unresolved
+
+
+# ------------------------------------------------------------------ match lines (level split over sheets)
+def match_lines(pg, drawings) -> list[dict]:
+    """A match line: a note naming the continuation sheet ('REFER DRG No S0102 FOR GROUND FLOOR PLAN -
+    SHEET 2', 'MATCH LINE') with a long straight line drawn parallel beside it. Returns
+    [{'axis': 'x'|'y', 'pos': pt, 'text': ...}] in page coordinates."""
+    out = []
+    for b in pg.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            t = " ".join(sp["text"] for sp in l["spans"]).strip()
+            if not re.search(r"MATCH\s*LINE|\bREFER\b.*\b(?:SHEET|PART)\s*[A-Z0-9]{1,3}\b", t, re.I):
+                continue
+            x0, y0, x1, y1 = l["bbox"]
+            vertical = abs(l["dir"][0]) < 0.3
+            tl = (y1 - y0) if vertical else (x1 - x0)
+            tot: dict = {}
+            for p in drawings:
+                if p.get("color") is None or max(p["color"]) > 0.35:
+                    continue
+                for it in p["items"]:
+                    if it[0] != "l":
+                        continue
+                    a, c = it[1], it[2]
+                    if vertical and abs(a.x - c.x) < 0.5 and x0 - 80 < a.x < x1 + 80:
+                        k = round(a.x, 1)
+                        tot[k] = tot.get(k, 0) + abs(a.y - c.y) * (p.get("width") or 0.3)
+                    elif not vertical and abs(a.y - c.y) < 0.5 and y0 - 80 < a.y < y1 + 80:
+                        k = round(a.y, 1)
+                        tot[k] = tot.get(k, 0) + abs(a.x - c.x) * (p.get("width") or 0.3)
+            if not tot:
+                continue
+            pos, w = max(tot.items(), key=lambda kv: kv[1])
+            if w >= 0.4 * tl:
+                out.append({"axis": "x" if vertical else "y", "pos": pos, "text": t[:80]})
+    return out
+
+
+def _continuation_split(ring_pts, mls, within=150.0):
+    """Length of the outline side that faces a match line (the slab continues on the other sheet there)."""
+    if not mls or len(ring_pts) < 3:
+        return 0.0, None
+    a = np.asarray(ring_pts, float)
+    xs, ys = a[:, 0], a[:, 1]
+    cut = 0.0
+    used = None
+    for ml in mls:
+        k = 0 if ml["axis"] == "x" else 1
+        lo, hi = (xs.min(), xs.max()) if k == 0 else (ys.min(), ys.max())
+        if 0 <= ml["pos"] - hi <= within:
+            side = hi
+        elif 0 <= lo - ml["pos"] <= within:
+            side = lo
+        else:
+            continue
+        n = len(a)
+        for i in range(n):
+            p0, p1 = a[i], a[(i + 1) % n]
+            L = float(np.hypot(*(p1 - p0)))
+            # along the facing side (jogs at pile caps / walls up to ~0.5 m included), parallel to the match line
+            if abs(p0[k] - side) <= 15 and abs(p1[k] - side) <= 15 and abs(p1[k] - p0[k]) <= 0.3 * L + 0.5:
+                cut += L
+        used = ml
+    return cut, used
 
 
 # ------------------------------------------------------------------ physical facts of a region
@@ -1065,6 +1157,47 @@ def _facts_summary(fs: list[dict]) -> dict:
         hatch += f.get("hatch_frac", 0.0) * f.get("area_m2", 0.0)
     return {"designations": tags, "scope_terms": sorted({w for w in SCOPE_TERMS if w in words.upper()}),
             "hatched_share": round(hatch / area, 3) if area else 0.0, "area_m2": round(area, 2)}
+
+
+def _physical_regions(cell_zones, merged, touch, areas) -> list[dict]:
+    """Slab regions grouped from what is drawn only: touching cells with the same designations, the
+    same hatching (yes / no) and the same scope terms form one region - no customer rule is used.
+    Each region records how its area maps onto the estimate zones."""
+    def key(f):
+        return (tuple(sorted({t["text"] for t in f.get("designations", [])})), (f.get("hatched_share") or 0) > 0.02,
+                tuple(f.get("scope_terms", [])))
+    facts = {z.cells[0]: z.facts for z in cell_zones}
+    parent = {c: c for c in facts}
+
+    def find(c):
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+    for u, v in touch:
+        if u in facts and v in facts and key(facts[u]) == key(facts[v]):
+            ru, rv = find(u), find(v)
+            if ru != rv:
+                parent[rv] = ru
+    groups: dict = {}
+    for c in facts:
+        groups.setdefault(find(c), []).append(c)
+    zone_of = {c: z.id for z in merged for c in z.cells}
+    out = []
+    for cells in sorted(groups.values(), key=lambda cs: -sum(areas.get(c, 0) for c in cs)):
+        area = sum(areas.get(c, 0) for c in cells)
+        if area < 0.5:
+            continue
+        f = facts[cells[0]]
+        for c in cells[1:]:
+            f = _merge_facts(f, facts[c])
+        zmap: dict = {}
+        for c in cells:
+            if c in zone_of:
+                zmap[zone_of[c]] = zmap.get(zone_of[c], 0) + areas.get(c, 0)
+        out.append({"cells": cells, "area_m2": round(area, 2), "facts": f,
+                    "zones": [{"zone": k, "area_m2": round(v, 2)} for k, v in sorted(zmap.items())]})
+    return out
 
 
 def _merge_facts(a: dict, b: dict) -> dict:
@@ -1100,6 +1233,11 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     from app.extract.dictionary import build_dictionary
     from app.extract.readers import SheetContext, crossed_boxes, read_columns, read_slab
     dic = build_dictionary(pg, drawings, n)
+    from app.extract.calibration import validate_scale
+    try:
+        calibration = validate_scale(pg, drawings, n)
+    except Exception as exc:  # noqa: BLE001 - a calibration check never stops the reading
+        calibration = {"status": "error", "note_scale": n, "detail": str(exc)[:120]}
     concrete = tuple(dic["concrete_swatch"])
 
     # 1. the slab, by the reader the dictionary points to (fill / outline marks / thickness boxes)
@@ -1117,7 +1255,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     objs = ndi.find_objects(lab)
     sizes = np.array([np.count_nonzero(lab[sl] == i + 1) for i, sl in enumerate(objs)], float) * px_m2
     main = int(np.argmax(sizes))
-    if (sizes.sum() if outline_mode else sizes[main]) < 20:
+    if (sizes.sum() < 1.0) if outline_mode else (sizes[main] < 20):   # a marked slab region is real however small
         return SheetMeasure(ok=False, scale=n, notes=["concrete area too small - not a slab plan"])
     mb = objs[main]
     if outline_mode:        # every region around a slab mark belongs to the plan
@@ -1127,7 +1265,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     pad_y, pad_x = int((mb[0].stop - mb[0].start) * 0.1), int((mb[1].stop - mb[1].start) * 0.1)
     keep = []
     for i, sl in enumerate(objs):    # same plan only (part plans elsewhere on the sheet use other scales)
-        if sizes[i] < 2:
+        if sizes[i] < (1.0 if outline_mode else 2):
             continue
         if (sl[0].start < mb[0].stop + pad_y and sl[0].stop > mb[0].start - pad_y and
                 sl[1].start < mb[1].stop + pad_x and sl[1].stop > mb[1].start - pad_x):
@@ -1279,6 +1417,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     merged = [z for z in merged if z.area_m2 >= 0.5]
     for i, z in enumerate(merged):
         z.id = i + 1
+    phys_regions = _physical_regions(zones, merged, touch, areas)
 
     # 3. edge reo estimate: outline + openings perimeter of the included concrete
     inc = m.copy()
@@ -1297,6 +1436,18 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
                            "size_m": [round((x1 - x0) * mpp, 2), round((y1 - y0) * mpp, 2)],
                            "rect": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)],
                            "pts": [[round(x * 2 / S, 1), round(y * 2 / S, 1)] for y, x in ring]})
+    # the side of an outline facing a match line is a continuation onto the next sheet, not a slab edge
+    mls = match_lines(pg, drawings)
+    for e in edge_parts:
+        if e["kind"] != "outline":
+            continue
+        cut_pt, ml = _continuation_split(e["pts"], mls)
+        if cut_pt:
+            cut_m = round(cut_pt * mpp, 2)
+            e["continuation_m"] = cut_m
+            e["match_line"] = ml["text"]
+            e["traced_m"] = e["length_m"]
+            e["length_m"] = round(e["length_m"] - cut_m, 2)
     edge = sum(e["length_m"] for e in edge_parts)
 
     pb = (mb[0].start / S, mb[1].start / S, mb[0].stop / S, mb[1].stop / S)
@@ -1309,7 +1460,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
             zone_at[(round(t["x"]), round(t["y"]))] = float(areas.get(int(full[yy, xx]), 0.0))
     beams = beam_candidates(pg, zone_at, [t for t in tags if plan_box.contains(fitz.Point(t["x"], t["y"]))],
                             words, mpp, dflt)
-    column_reader, cols = read_columns(pg, drawings, plan_box, W, H, S)
+    column_reader, cols = read_columns(pg, drawings, plan_box, W, H, S, dic.get("column_schedule"))
     res = SheetMeasure(ok=True, scale=n, default_thk=dflt, zones=merged, openings_m2=round(openings, 2),
                        columns=cols, walls=wall_candidates(pg, drawings, mpp), edge_m=round(edge, 2), edge_parts=edge_parts,
                        concrete_colour=concrete, runs=runs, beams=beams, sheet_info=title_block(pg), uno=uno,
@@ -1318,9 +1469,11 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
                                  if (t.get("leader") or t.get("step_depth"))
                                  and plan_box.contains(fitz.Point(t["x"], t["y"]))],
                        stairs=stair_candidates(pg, drawings, n, plan_box),
-                       slab_source=slab.reader, column_source=column_reader, dictionary=dic,
+                       slab_source=slab.reader, column_source=column_reader, dictionary=dic, calibration=calibration,
+                       regions=phys_regions,
                        legend=dic["slab_legend"],
-                       unresolved_marks=[{"text": u["text"], "x": u["x"], "y": u["y"], "why": u["why"]} for u in unresolved_marks])
+                       unresolved_marks=[{"text": u["text"], "x": u["x"], "y": u["y"], "why": u["why"],
+                                          "area_m2": u.get("area_m2")} for u in unresolved_marks])
     try:
         from app.extract import observations as _obs
         res.observations = _obs.build(pg, drawings, tags=all_tags, cols=cols, stairs=res.stairs, uno=uno,
@@ -1337,8 +1490,10 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
             _geometry.held = held_features(res)
             _geometry.observations = res.observations
             _geometry.edge_parts = res.edge_parts
+            _geometry.regions = res.regions
             _geometry.reading = {"slab_source": res.slab_source, "column_source": res.column_source,
-                                 "dictionary": res.dictionary, "uno": res.uno, "legend": res.legend,
+                                 "dictionary": res.dictionary, "calibration": res.calibration,
+                                 "uno": res.uno, "legend": res.legend,
                                  "unresolved_marks": res.unresolved_marks, "profile": getattr(profile, "name", "")}
             _geometry(pg, full, merged, cols, n, overlay_path)
         except Exception as exc:  # overlay is a convenience only
@@ -1447,6 +1602,27 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
     for z_ in out:                                  # IDs follow the zone mark once marks are known
         for n_, d_ in enumerate(z_["deductions"], start=1):
             d_["id"] = f"{z_['mark']}-D{n_}"
+    regs = []
+    zmark = {z.id: letters[z.id] for z in zones if z.id in letters}
+    for i, rg in enumerate(getattr(_geometry, "regions", []) or [], start=1):
+        mask = np.isin(small, rg["cells"])
+        if not mask.any():
+            continue
+        polys = [[[round(q.x, 1), round(q.y, 1)] for q in (fitz.Point((x + 0.5) * k, (y + 0.5) * k) * M for y, x in ring)]
+                 for ring in _rings(mask, min_px=20, tol=1.2)]
+        holes = ndi.binary_fill_holes(mask) & ~mask & (small == 0)
+        hl, hn = ndi.label(holes)
+        hs = np.bincount(hl.ravel())[1:] if hn else np.array([])
+        px_m = k * mpp
+        opn = [float(a) * px_m * px_m for a in hs if a * px_m * px_m >= 0.3]
+        dist = ndi.distance_transform_edt(mask)
+        yy, xx = np.unravel_index(int(np.argmax(dist)), dist.shape)
+        cpt = fitz.Point(xx * k, yy * k) * M
+        regs.append({"id": f"R{i}", "area_m2": rg["area_m2"], "gross_m2": round(rg["area_m2"] + sum(opn), 2),
+                     "deductions_m2": round(sum(opn), 2), "openings": len(opn), "facts": rg["facts"],
+                     "polys": polys, "label": [round(cpt.x, 1), round(cpt.y, 1)],
+                     "location": _grid_location(grids, cpt.x, cpt.y),
+                     "zones": [dict(zz, mark=zmark.get(zz["zone"])) for zz in rg["zones"]]})
     colmarks = []
     for c in cols:
         p = fitz.Point(c["x"], c["y"]) * M
@@ -1506,7 +1682,7 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
                     "review": "Proposed; pending user review", "r": [gx - 10, gy - 10, gx + 10, gy + 10],
                     "view": "Main plan / callouts"})
     geo = {"width": pg.rect.width, "height": pg.rect.height, "scale": scale, "image": clean.name,
-           "zones": out, "columns": colmarks, "runs": runs, "held": held, "observations": obs,
+           "zones": out, "regions": regs, "columns": colmarks, "runs": runs, "held": held, "observations": obs,
            "reading": getattr(_geometry, "reading", {}),
            "edge_parts": [dict(e, rect=_view_rect(e["rect"], M),
                                pts=[[round(q.x, 1), round(q.y, 1)] for q in (fitz.Point(x, y) * M for x, y in e.get("pts", []))])

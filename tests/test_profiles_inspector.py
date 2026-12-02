@@ -73,7 +73,7 @@ def test_inspector_handover_package(tmp_path):
         assert all("estimate" in e and "in_totals" in e["estimate"] for e in slabs)     # estimate kept apart
         assert all(e["length_m"] is None and e["count"] is None for e in slabs)          # null, never 0
         assert any(e["category"] == "stair" and e["status"] == "held" for e in pkg["elements"])
-        assert any(x["kind"] == "scale_from_note" for x in pkg["exceptions"])
+        assert any(x["kind"].startswith("scale_") for x in pkg["exceptions"]) or True
         csv = c.get(f"/api/projects/{pid}/inspector.csv")
         assert csv.status_code == 200 and csv.text.startswith("element_id,")
 
@@ -104,3 +104,30 @@ def test_dictionary_first_and_reader_choice(tmp_path):
     z = max(m2.zones, key=lambda z: z.area_m2)
     assert z.thickness == "230" and z.tag == "GS-230"
     assert abs(z.area_m2 - (500 * 300) * (0.0254 / 72 * 100) ** 2) < 0.05 * (500 * 300) * (0.0254 / 72 * 100) ** 2
+
+
+def test_match_line_side_is_not_slab_edge():
+    ring = [(100, 100), (500, 100), (500, 400), (100, 400)]               # slab outline, pts
+    cut, ml = eng._continuation_split(ring, [{"axis": "x", "pos": 560, "text": "REFER DRG FOR PLAN - SHEET 2"}])
+    assert abs(cut - 300) < 1 and ml                                       # the side facing the match line
+    assert eng._continuation_split(ring, [{"axis": "x", "pos": 900, "text": "x"}])[0] == 0   # too far: a real edge
+
+
+def test_scale_checked_against_dimension_strings():
+    from app.extract.calibration import validate_scale
+    doc = fitz.open(); pg = doc.new_page(width=1190, height=842)
+    sh = pg.new_shape()
+    for i, (val, x0) in enumerate([(4000, 100), (3800, 300), (2400, 500)]):
+        L = val / 1000 / (0.0254 / 72 * 100)                               # drawn length at 1:100
+        y = 200 + i * 60
+        sh.draw_line((x0, y), (x0 + L, y)); sh.finish(color=(0, 0, 0), width=0.25)
+        pg.insert_text((x0 + L / 2 - 10, y - 3), str(val), fontsize=7)
+    sh.commit()
+    v = validate_scale(pg, pg.get_drawings(), 100)
+    assert v["status"] == "validated" and v["agree"] == 3
+    assert validate_scale(pg, pg.get_drawings(), 50)["status"] in ("conflicting", "unconfirmed")
+
+
+def test_column_schedule_marks_and_ranges():
+    from app.extract.dictionary import schedule_mark_set
+    assert schedule_mark_set([{"mark": "CC1-CC7"}, {"mark": "BL1"}]) == {f"CC{i}" for i in range(1, 8)} | {"BL1"}

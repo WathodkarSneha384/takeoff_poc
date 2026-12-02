@@ -45,8 +45,21 @@ Selected by `profile:` in `app/glossary/glossary.yaml`. A new customer = a new p
 does not change. Every element in the handover carries both the physical reading and the profile's
 `estimate`, so the original inspected quantities are always kept.
 
+## Physical checks (step 4)
+* **Match lines** (`match_lines`, `_continuation_split`): a level split over sheets has a 'REFER DRG ... SHEET n' /
+  'MATCH LINE' note with a heavy line beside it; the outline side facing it is a continuation, not slab edge
+  (recorded per edge part as `continuation_m`).
+* **Scale calibration** (`app/extract/calibration.py`): dimension strings paired with their dimension lines;
+  status validated / partly_validated / conflicting / unconfirmed / no_dimensions, per axis. Never changes a
+  quantity; anything but `validated` is an exception.
+* **Physical regions** (`_physical_regions`): touching cells with the same designations, hatching and scope
+  terms - no customer rule - each mapped to the estimate zones it covers. These are the handover's slab
+  elements; the estimate zones (and their review IDs) are unchanged.
+* **Column schedules** read row by row (mark first or type first, ranges CC1-CC7 expanded); plan marks that the
+  schedule names are counted; a schedule with no marks on the plan is an exception, never a guessed count.
+* **Unallocated regions**: enclosed areas next to a slab with no slab mark are reported, not counted.
+
 ## Known limits (next steps)
-* Region segmentation still merges cells using the profile's classification (keeps zone IDs stable for
-  existing reviews); a later step segments on physical designations only.
-* Edge Reo counts a match line on split levels as edge.
-* Scale is taken from the sheet note; not yet validated against a dimension string.
+* Thickness boxes whose region is open on the sheet are held (Tamarama: many) - a boundary is never invented.
+* Scale conflicts can come from a detail at another scale on the same sheet - the reviewer decides.
+* Paving strips (PEPS PS1-150) are open on the drawing and stay held.

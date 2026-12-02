@@ -74,7 +74,63 @@ def _sheet_elements(pid: int, sh: Sheet, d: Drawing, geo: dict, items: list[Take
                and (it.evidence or {}).get("zone") is not None}
     suffix = {k: v.get("template_row", "{size}").replace("{size}", "").strip() for k, v in _cats().items()}
     uno = (reading.get("uno") or {}).get("slab") or {}
-    for z in geo.get("zones", []):
+    zone_parent = {}
+    if geo.get("regions"):
+        # slab elements = physical regions (grouped from what is drawn); the estimate zones are attached
+        zinfo = {z["zone"]: z for z in geo.get("zones", [])}
+        for rg in geo["regions"]:
+            f = rg.get("facts") or {}
+            eid = f"S{sh.id}-SLAB-{rg['id']}"
+            des = sorted({t["text"] for t in f.get("designations", [])})
+            thk = _thk(next((t.get("thickness_mm") for t in f.get("designations", []) if t.get("thickness_mm")), None)) \
+                or (_thk(uno.get("thickness")) if not des else None)
+            gross, net = _num(rg.get("gross_m2")), _num(rg.get("area_m2"))
+            ded = round(gross - net, 2) if gross is not None and net is not None else None
+            if thk is None:
+                st, why = "held", "No thickness designation inside the region and no UNO note covering it"
+            elif reading.get("slab_source") in ("outline_marks", "thickness_boxes"):
+                st, why = "provisional", "Boundary traced from the slab outline around its designation - check the edge"
+            else:
+                st, why = "verified", ("Concrete fill bounded by linework; thickness from "
+                                       + ("the designation inside" if des else "the sheet's UNO note"))
+            est = []
+            for zz in rg.get("zones") or []:
+                z = zinfo.get(zz["zone"]) or {}
+                it = by_zone.get(zz["zone"])
+                est.append({"zone": zz.get("mark"), "area_m2": zz["area_m2"], "thickness_mm": _thk(z.get("thickness")),
+                            "kind": z.get("kind"), "in_totals": z.get("include"), "reason": z.get("reason") or None,
+                            "workbook_row": (f"{it.size or 'xxx'} {suffix.get(it.category, '')}".strip()
+                                             if it is not None and z.get("include") else None),
+                            "human_approval": _human(it)})
+                if zz["zone"] not in zone_parent or zz["area_m2"] > zone_parent[zz["zone"]][1]:
+                    zone_parent[zz["zone"]] = (eid, zz["area_m2"])
+            terms = f.get("scope_terms") or []
+            els.append({**base, "element_id": eid, "parent_id": None, "category": "slab",
+                        "designation": " / ".join(des) or (f"UNO {uno.get('thickness')}" if uno.get("thickness") else None),
+                        "description": f"Slab region {rg['id']} at {rg.get('location') or 'plan'}"
+                                       + (" (cross-hatched)" if (f.get("hatched_share") or 0) > 0.02 else "")
+                                       + (f" - notes inside: {', '.join(terms)}" if terms else ""),
+                        "geometry": {"type": "polygon", "rings": len(rg.get("polys") or []),
+                                     "outer_vertices": len((rg.get("polys") or [[]])[0]),
+                                     "coordinates": "sheet points (view)", "outer": (rg.get("polys") or [[]])[0]},
+                        "thickness_mm": thk, "gross_area_m2": gross, "deduction_area_m2": ded, "net_area_m2": net,
+                        "length_m": None, "count": None,
+                        "volume_m3": round(net * thk / 1000, 2) if net is not None and thk else None,
+                        "unit": "m2", "basis": "plan-projected area of the region (grouped from what is drawn)",
+                        "formula": f"gross {gross} - deductions {ded} = net {net} m2" if ded is not None else None,
+                        "evidence": {"designations": f.get("designations", []), "scope_terms": terms,
+                                     "hatched_share": f.get("hatched_share"), "slab_source": reading.get("slab_source"),
+                                     "uno_note": uno.get("text")},
+                        "status": st, "status_reason": why,
+                        "human_approval": ("approved" if est and all(e["human_approval"].startswith("approved") for e in est)
+                                           else "pending" if est else "not reviewed"),
+                        "estimate": {"profile": profile, "zones": est,
+                                     "in_totals_m2": round(sum(e["area_m2"] for e in est if e["in_totals"]), 2),
+                                     "in_totals": any(e["in_totals"] for e in est),
+                                     "thickness_mm": est[0]["thickness_mm"] if len({e["thickness_mm"] for e in est}) == 1 and est else None,
+                                     "workbook_row": " / ".join(sorted({e["workbook_row"] for e in est if e["workbook_row"]})) or None,
+                                     "reason": "; ".join(sorted({e["reason"] for e in est if e["reason"]})) or None}})
+    for z in ([] if geo.get("regions") else geo.get("zones", [])):
         f = z.get("facts") or {}
         eid = f"S{sh.id}-SLAB-{z['mark']}"
         des = [t["text"] for t in f.get("designations", [])]
@@ -103,6 +159,15 @@ def _sheet_elements(pid: int, sh: Sheet, d: Drawing, geo: dict, items: list[Take
                                  "in_totals": z.get("include"), "reason": z.get("reason") or None,
                                  "workbook_row": (f"{it.size or 'xxx'} {suffix.get(it.category, '')}".strip()
                                                   if it is not None and z.get("include") else None)}})
+        _deductions(els, base, sh, z, eid, profile)
+    for z in (geo.get("zones", []) if geo.get("regions") else []):
+        _deductions(els, base, sh, z, (zone_parent.get(z["zone"]) or (None,))[0], profile)
+    _rest(els, exc, base, sh, geo, reading, profile, mpp, scale, uno)
+    return els, exc
+
+
+def _deductions(els, base, sh, z, eid, profile):
+    if True:
         for dd in z.get("deductions") or []:
             els.append({**base, "element_id": f"S{sh.id}-{dd['id']}", "parent_id": eid, "category": "opening",
                         "designation": None, "description": f"Opening / void inside slab region {z['mark']}",
@@ -113,6 +178,9 @@ def _sheet_elements(pid: int, sh: Sheet, d: Drawing, geo: dict, items: list[Take
                         "formula": None, "evidence": {"centre": dd.get("centre")},
                         "status": "provisional", "status_reason": "Physical void inside the slab - confirm it is an opening, not a setdown",
                         "human_approval": "not reviewed", "estimate": {"profile": profile, "deducted": True}})
+
+
+def _rest(els, exc, base, sh, geo, reading, profile, mpp, scale, uno):
     sched = {}
     for r in ((reading.get("dictionary") or {}).get("column_schedule") or []):
         sched[r["mark"]] = r["size"]
@@ -169,20 +237,36 @@ def _sheet_elements(pid: int, sh: Sheet, d: Drawing, geo: dict, items: list[Take
         exc.append({**base, "kind": "held_element", "element_id": f"S{sh.id}-HELD-{h['id']}", "detail": h.get("why"),
                     "resolution": h.get("check")})
     for u in reading.get("unresolved_marks") or []:
-        exc.append({**base, "kind": "boundary_not_closed", "element_id": None, "detail": f"{u['text']}: {u['why']}",
-                    "resolution": "Find the slab boundary on another sheet or confirm the region by hand"})
+        unalloc = u.get("text") == "(no slab mark)"
+        exc.append({**base, "kind": "unallocated_region" if unalloc else "boundary_not_closed", "element_id": None,
+                    "detail": f"{u['text']}: {u['why']}", "area_m2": u.get("area_m2"),
+                    "resolution": ("Confirm whether this area is slab (and which) - e.g. roof of a lower block, void or by others"
+                                   if unalloc else "Find the slab boundary on another sheet or confirm the region by hand")})
     if not uno and not any((z.get("facts") or {}).get("designations") for z in geo.get("zones", [])):
         exc.append({**base, "kind": "no_thickness_source", "element_id": None,
                     "detail": "No UNO note and no slab designations - region thickness unknown",
                     "resolution": "Find the slab schedule / general notes that set the thickness"})
-    exc.append({**base, "kind": "scale_from_note", "element_id": None,
-                "detail": f"Scale 1:{scale} taken from the sheet's scale note; not yet checked against a dimension string",
-                "resolution": "Validate against a known dimension (Inspector s.11)"})
+    cal = reading.get("calibration") or {}
+    cst = cal.get("status")
+    if cst != "validated":
+        detail = {"partly_validated": f"Scale 1:{scale}: only {cal.get('agree')} dimension(s) confirm it",
+                  "conflicting": f"Scale 1:{scale} from the note, but {cal.get('rival_scale') and '1:' + str(cal.get('rival_scale'))} fits more dimensions - check for a different scale or a detail",
+                  "unconfirmed": f"Scale 1:{scale}: {cal.get('samples')} dimension(s) found but none confirm the note",
+                  "no_dimensions": f"Scale 1:{scale} from the note; no dimension strings to check it against"}.get(
+            cst, f"Scale 1:{scale} taken from the sheet's scale note; not checked against a dimension")
+        exc.append({**base, "kind": "scale_conflict" if cst == "conflicting" else "scale_not_validated", "element_id": None,
+                    "detail": detail, "resolution": "Check a known dimension on the sheet (Inspector s.11)",
+                    "calibration": cal})
+    sch = (reading.get("dictionary") or {}).get("column_schedule") or []
+    if sch and not geo.get("columns"):
+        exc.append({**base, "kind": "columns_not_marked", "element_id": None,
+                    "detail": "The column schedule lists " + ", ".join(f"{r['mark']} ({r['size']})" for r in sch)
+                              + " but no column marks are on this plan - count not taken from the drawing",
+                    "resolution": "Count the columns from the setout / GA plan or confirm with the engineer"})
     unc = [o for o in geo.get("observations") or [] if o.get("parent") == "UNCLASSIFIED"]
     if unc:
         exc.append({**base, "kind": "unclassified_symbols", "element_id": None,
                     "detail": f"{len(unc)} marks on the sheet are not classified", "resolution": "Review in References"})
-    return els, exc
 
 
 def _dictionary(geo: dict) -> list[dict]:
@@ -248,6 +332,7 @@ def project_handover(s: Session, pid: int) -> dict:
             reg["dictionary"] = _dictionary(geo)
             reg["slab_reader"] = (geo.get("reading") or {}).get("slab_source")
             reg["column_reader"] = (geo.get("reading") or {}).get("column_source")
+            reg["scale_check"] = ((geo.get("reading") or {}).get("calibration") or {}).get("status")
             items = s.exec(select(TakeoffItem).where(TakeoffItem.sheet_id == sh.id)).all()
             els, exc = _sheet_elements(pid, sh, d, geo, items, profile)
             elements += els
