@@ -26,7 +26,7 @@ def build_snapshot(s: Session, pid: int, floor: str) -> dict:
     from app.review.levels import project_levels
     from app.review.rules import config as rules_cfg, level_rules
     p = s.get(Project, pid)
-    drawing = level_drawing(pid, floor, s)
+    drawing = level_drawing(pid, floor, s=s)
     lv = next((l for l in project_levels(s, pid)["levels"] if l["floor"] == floor), None)
     sh = s.get(Sheet, drawing["sheet_id"])
     ids = {it.id for it in s.exec(select(TakeoffItem).where(TakeoffItem.project_id == pid, TakeoffItem.floor == floor)).all()}

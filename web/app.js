@@ -494,12 +494,15 @@ window.openPlan = async (floor, quiet) => {
     if (PV.snap) {
       const sn = await api(`/projects/${S.project.id}/snapshots/${PV.snap}`);
       PV.data = { ...sn.drawing, _snap: sn };
-    } else PV.data = await api(`/projects/${S.project.id}/levels/${encodeURIComponent(floor)}/drawing`);
+    } else {
+      if (PV.floor !== floor) PV.sheet = null;
+      PV.data = await api(`/projects/${S.project.id}/levels/${encodeURIComponent(floor)}/drawing${PV.sheet ? `?sheet=${PV.sheet}` : ""}`);
+    }
     PV.symbols = PV.snap ? (PV.data._snap.symbols || []) : await api(`/projects/${S.project.id}/symbols?floor=${encodeURIComponent(floor)}`);
   } catch { return; }
   PV.level = S.levels?.levels.find((x) => x.floor === floor);
   const firstTab = PV.data.main_row && PV.data.rows.some((r) => r.row === PV.data.main_row) ? PV.data.main_row : "All";
-  PV.tab = PV.tab && (["All", "Columns", "Miscellaneous", "Symbol review", "Held zones", "References"].includes(PV.tab) || PV.data.rows.some((r) => r.row === PV.tab)) ? PV.tab : firstTab;
+  PV.tab = PV.tab && (["All", "Columns", "Miscellaneous", "Reinforcement", "Symbol review", "Held zones", "References"].includes(PV.tab) || PV.data.rows.some((r) => r.row === PV.tab)) ? PV.tab : firstTab;
   if (PV.floor !== floor) { PV.tab = firstTab; PV.sel = null; PV.selSym = null; PV.selCol = null; }
   PV.floor = floor;
   $("#plan-view").hidden = false;
@@ -522,19 +525,23 @@ function renderPlanMeta() {
   const pours = ["all", ...Array.from({ length: n }, (_, i) => i + 1)];
   const u = d.uno || {}, us = u.slab;
   const unoChip = us ? `<span class="pill done" title="${esc(us.text)}">UNO: ${esc(us.thickness)} mm ${us.kind === "PT" ? "post-tensioned" : esc(us.kind)} slab${us.minimum ? " (min.)" : ""}</span>`
+    : (d.zones || []).some((z) => /^[A-Z]{1,3}\d?-\d{3}/.test(z.tag || "")) ? `<span class="pill done" title="Slabs named by marks defined in the sheet's own legend">Slab marks from the sheet legend</span>`
     : `<span class="pill warn">No UNO slab note found - set the main slab</span>`;
   const unoMore = [u.fold_default ? `fold ${esc(u.fold_default)} UNO` : "", ...(u.other || []).filter((o) => !/FOLD/i.test(o)).slice(0, 3).map(esc)].filter(Boolean).join(" · ");
   const snaps = PV.snaps || [], sn = d._snap;
   const snapSel = snaps.length ? `<select onchange="pvSnap(this.value)" title="Show the live review or a frozen snapshot">
       <option value="">Live review</option>${snaps.map((x) => `<option value="${x.id}" ${PV.snap === x.id ? "selected" : ""}>${x.signed_by ? "Signed" : "Snapshot"} ${esc((x.signed_at || x.created_at || "").slice(0, 16).replace("T", " "))}${x.signed_by ? " · " + esc(x.signed_by) : ""}</option>`).join("")}</select>` : "";
+  const shs = d.sheets || [];
+  const sheetPick = shs.length > 1 ? `<span class="sheetpick" title="This level is drawn over ${shs.length} sheets - each is measured; totals here are for the sheet shown">${shs.map((x) => `<button class="${x.id === d.sheet_id ? "on" : ""}" onclick="pvSheet(${x.id})">${esc(x.part)}</button>`).join("")}</span>` : "";
   const am = (d.amendments || []).slice(-1)[0];
   const amBtn = am ? `<button class="${PV.showAmend ? "on" : ""}" onclick="pvAmend()">${am.kind === "reread" ? `Re-read changes (assessment ${am.assessment || 2})` : `Rev ${esc(am.old_revision)} → ${esc(am.new_revision)} changes`}</button>` : "";
-  $("#pv-meta").innerHTML = `${sn ? `<span class="pill ${sn.intact ? "done" : "bad"}">${sn.signed_by ? "Signed snapshot" : "Snapshot"} · read-only${sn.intact ? "" : " · HASH MISMATCH"}</span>` : ""}${amBtn}${snapSel}${unoChip}${unoMore ? `<span class="hint" title="Other 'unless noted otherwise' notes on this sheet">${unoMore}</span>` : ""}
+  $("#pv-meta").innerHTML = `${sheetPick}${sn ? `<span class="pill ${sn.intact ? "done" : "bad"}">${sn.signed_by ? "Signed snapshot" : "Snapshot"} · read-only${sn.intact ? "" : " · HASH MISMATCH"}</span>` : ""}${amBtn}${snapSel}${unoChip}${unoMore ? `<span class="hint" title="Other 'unless noted otherwise' notes on this sheet">${unoMore}</span>` : ""}
     <span><b>${esc(rv.drawing_number || "drawing number not found")}</b> · Rev <b>${esc(rv.revision || "?")}</b>${rv.issue_status ? ` · ${esc(rv.issue_status)}` : ""}</span> ${sn ? "" : conf}
     <span style="margin-left:auto"></span>${n > 1 ? `<button class="${!PV.pour ? "primary" : ""}" onclick="pvPour('all')">All pours</button>` : ""}
     ${sn ? "" : `<button onclick="addPour()">+ Add pour</button>`}`;
   renderLevelPills();
 }
+window.pvSheet = async (id) => { PV.sheet = id; PV.sel = null; await openPlan(PV.floor, true); };
 window.pvPour = (p) => { PV.pour = p === "all" ? null : +p; renderPlanChrome(); drawPlan(); };
 window.addPour = async () => {
   if (!needReviewer()) return;
@@ -557,7 +564,7 @@ function renderPlanChrome() {
   renderPlanMeta();
   const slabRows = d.rows.map((r) => r.row).filter((r) => r !== "Left out")
     .sort((a, b) => (parseInt(a) || 0) - (parseInt(b) || 0) || a.localeCompare(b));
-  const tabs = [...slabRows, ...(d.rows.some((r) => r.row === "Left out") ? ["Left out"] : []), "All", "Miscellaneous",
+  const tabs = [...slabRows, ...(d.rows.some((r) => r.row === "Left out") ? ["Left out"] : []), "All", "Miscellaneous", "Reinforcement",
     ...((d.held || []).length ? ["Held zones"] : []), ...((d.observations || []).length ? ["References"] : []), "Columns", "Symbol review"];
   const openIn = (t) => t === "Miscellaneous" ? new Set((d.runs || []).filter((r) => !r.decided).map((r) => r.item_id)).size
     : t === "Held zones" ? (d.held || []).filter((h) => h.open).length
@@ -576,6 +583,7 @@ function renderPlanChrome() {
     measured = d.zones.filter((z) => z.row === PV.tab && inPour(z)).reduce((a, z) => a + z.area_m2, 0); client = r.client ?? null;
   }
   if (PV.tab === "Miscellaneous") { renderMiscStats(); renderMarks(); renderPlanDetail(); return; }
+  if (PV.tab === "Reinforcement") { renderReoStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Columns") { renderColumnStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Symbol review") { renderSymbolStats(); renderMarks(); renderPlanDetail(); return; }
   if (PV.tab === "Held zones") { renderHeldStats(); renderMarks(); renderPlanDetail(); return; }
@@ -659,14 +667,14 @@ window.drawPlan = () => {
   if (!d) return;
   const svg = $("#pv-svg");
   svg.setAttribute("viewBox", `0 0 ${d.width} ${d.height}`);
-  const showCols = $("#pv-cols").checked || PV.tab === "Columns";
+  const showCols = $("#pv-cols").checked || PV.tab === "Columns" || (PV.tab === "Reinforcement" && ["ps", "sir"].includes(PV.reo.sel));
   let h = `<defs><pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
     <rect width="10" height="10" fill="#9aa0a6" fill-opacity=".25"/><line x1="0" y1="0" x2="0" y2="10" stroke="#6b7280" stroke-width="2"/></pattern></defs>`;
   const iso = PV.iso && PV.sel;             // a selected check: only it is highlighted, the rest is neutral context
   const rowFocus = isRowTab(PV.tab) || iso;
   for (const z of d.zones) {
     const col = rowColour(z.row);
-    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Held zones" || (PV.tab === "References" && !(PV.ref.group && z.row === PV.ref.group)) || !inTab(z);
+    const dim = iso ? z.mark !== PV.sel : PV.tab === "Columns" || PV.tab === "Miscellaneous" || PV.tab === "Reinforcement" || PV.tab === "Held zones" || (PV.tab === "References" && !(PV.ref.group && z.row === PV.ref.group)) || !inTab(z);
     const path = z.polys.map((p) => "M" + p.map((q) => q.join(",")).join("L") + "Z").join("");
     if (rowFocus && dim) {        // other rows: just a faint outline so the selected row stands out
       h += `<path class="z faint" d="${path}" fill-rule="evenodd" onclick="pvSelect('${z.mark}')" data-mark="${z.mark}" onmouseenter="tipShow(evt,'zone','${z.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"></path>`;
@@ -738,6 +746,7 @@ window.drawPlan = () => {
       ? `<g style="cursor:pointer" onclick="pvSelectSym(${m.id})"><circle cx="${m.x}" cy="${m.y}" r="${r}" fill="#fff" fill-opacity=".6" stroke="#dc2626" stroke-width="3" stroke-dasharray="5 3"/><text x="${m.x}" y="${m.y + 5}" text-anchor="middle" font-weight="700" font-size="14" fill="#dc2626">?</text><title>Column candidate (does not change the count)</title></g>`
       : `<g style="cursor:pointer" onclick="pvSelectSym(${m.id})"><path d="M${m.x} ${m.y - r}L${m.x + r} ${m.y}L${m.x} ${m.y + r}L${m.x - r} ${m.y}Z" fill="${col}" fill-opacity=".75" stroke="#fff" stroke-width="2"/><title>${esc(SYM[m.status]?.[0] || m.status)} ${esc(m.note)}</title></g>`;
   }
+  if (PV.tab === "Reinforcement") h += reoOverlay();
   h += `<g id="pv-peek"></g>`;
   svg.innerHTML = h;
   if (PV.tab === "References" && PV.ref.peek) pvRefPeek(PV.ref.peek);
@@ -765,6 +774,7 @@ function renderPlanDetail() {
   if (PV.showAmend && (d.amendments || []).length) { box.innerHTML = amendPanel(d.amendments.slice(-1)[0]); return; }
   if (PV.tab === "Held zones" || PV.selHeld) { box.innerHTML = heldPanel(); return; }
   if (PV.tab === "References") { box.innerHTML = refPanel(); return; }
+  if (PV.tab === "Reinforcement") { box.innerHTML = reoPanel(); return; }
   if (PV.selCol) {
     const c = d.columns.find((x) => x.label === PV.selCol);
     box.innerHTML = `<h3>Column ${esc(c.label)}</h3><dl class="kv"><dt>Type</dt><dd>${{ column: "Concrete column (counted in Cols)", transfer: "Transfer column (TCols)", under: "Under only - belongs to the level below, not counted", steel: "Steel column" }[c.kind] || c.kind}</dd>
@@ -1841,6 +1851,11 @@ function tipHtml(kind, key) {
     return `<div class="eyebrow">Slab › ${esc(z.row)}</div><b>Zone ${esc(z.mark)} · ${esc(z.thickness || "")} mm</b>
       <table>${row("Net area", fmt(z.area_m2) + " m²")}${row("Gross", fmt(z.gross_m2) + " m²")}${row("Deductions", z.openings ? `${z.openings} · ${fmt(z.deductions_m2)} m²` : "")}${row("Location", esc(z.location))}${row("In take-off", z.include ? "Yes" : "No - " + esc(z.reason))}</table>`;
   }
+  if (kind === "edge") {
+    const e = edgeParts(d).find((x) => x.mark === key); if (!e) return "";
+    return `<div class="eyebrow">Edge Reo › ${e.kind === "outline" ? "slab perimeter" : esc(penKind(e, d))}</div><b>${esc(e.mark)} · ${Number(e.length_m).toFixed(2)} m</b>
+      <table>${row("Extent", `${e.size_m[0].toFixed(2)} × ${e.size_m[1].toFixed(2)} m`)}</table>`;
+  }
   if (kind === "held") {
     const hz = (d.held || []).find((x) => x.id === key); if (!hz) return "";
     return `<div class="eyebrow">Held zone › ${esc(hz.subtype)}</div><b>${esc(hz.label || hz.id)}</b><p>${esc(hz.why || "")}</p>
@@ -2039,4 +2054,118 @@ function boundaryRefs(z, d) {
   return `<details class="ws sub2"><summary>Boundary references (${rs.length})</summary>
     <p class="small muted">Drawing marks inside this zone. Evidence only - they explain the boundary and thickness, they are not quantities.</p>
     ${rs.slice(0, 30).map((o) => `<button class="refbtn" onclick="pvTab('References');pvRef('${o.id}')"><b>${esc(o.id)}</b> · ${esc(o.label)} <span class="small muted">${esc(CAT_NAMES[o.parent] || o.parent)} › ${esc(o.subtype)}</span></button>`).join("")}</details>`;
+}
+
+// ---- Reinforcement allowances (CES estimating rules) with their arithmetic ------------------------------
+PV.reo = { sel: "edge_reo" };
+const REO_ORDER = ["edge_reo", "ab", "misc", "ps", "sir", "safety_mesh", "external_mesh"];
+const REO_ST = { resolved: ["done", "Approved"], scenario: ["ok", "Scenario - choose to approve"], unresolved: ["warn", "Needs input"] };
+function penKind(e, d) {
+  const [x0, y0, x1, y1] = e.rect, inside = (o) => { const cx = (o.r[0] + o.r[2]) / 2, cy = (o.r[1] + o.r[3]) / 2; return cx >= x0 - 15 && cx <= x1 + 15 && cy >= y0 - 15 && cy <= y1 + 15; };
+  const obs = d.observations || [];
+  if (obs.some((o) => /LIFT|\bLW\d/i.test(o.label || "") && inside(o))) return "lift core";
+  if (obs.some((o) => o.parent === "CAT-STAIR" && inside(o)) || (d.held || []).some((h) => h.kind === "stair" && h.rect && inside({ r: h.rect }))) return "stair";
+  return "opening / penetration";
+}
+function edgeParts(d) {
+  const parts = (d.edge_parts || []).map((e, i) => ({ ...e }));
+  let o = 0, p = 0;
+  for (const e of parts) e.mark = e.kind === "outline" ? `E${++o}` : `P${++p}`;
+  return parts;
+}
+function reoOverlay() {
+  const d = PV.data, sel = PV.reo.sel;
+  let h = "";
+  if (sel === "edge_reo") for (const e of edgeParts(d)) {
+    if (!e.pts || e.pts.length < 3) continue;
+    const pts = e.pts.map((q) => q.join(",")).join(" ");
+    h += `<polygon class="reo-edge ${e.kind}" points="${pts}" onmouseenter="tipShow(evt,'edge','${e.mark}')" onmousemove="tipMove(evt)" onmouseleave="tipHide()"/>`;
+    const [x0, y0] = e.kind === "outline" ? e.pts[0] : [e.rect[2], e.rect[1]];
+    h += `<text class="reo-lbl" x="${x0 + 4}" y="${y0 - 4}">${e.mark} ${Number(e.length_m).toFixed(2)} m</text>`;
+  }
+  if (["ab", "misc", "external_mesh"].includes(sel)) for (const z of d.zones) {
+    const ext = /EXT/i.test(z.row);
+    if (!z.include || (sel === "external_mesh" && !ext)) continue;
+    for (const p of z.polys || []) h += `<polygon class="reo-area" points="${p.map((q) => q.join(",")).join(" ")}"/>`;
+  }
+  if (sel === "safety_mesh") for (const r of d.runs || []) {
+    if (r.kind !== "beam") continue;
+    const ok = (parseInt((String(r.size).match(/(\d+)\s*D/) || [])[1]) || 0) >= 350;
+    for (const ln of (r.lines && r.lines.length ? r.lines : r.line ? [r.line] : []))
+      h += `<line class="reo-beam ${ok ? "ok" : ""}" x1="${ln[0][0]}" y1="${ln[0][1]}" x2="${ln[1][0]}" y2="${ln[1][1]}"/>`;
+  }
+  return h;
+}
+function renderReoStats() {
+  const d = PV.data, R = d.rules || [], get = (k) => R.find((r) => r.rule === k) || {};
+  const val = (r) => r.approved != null ? `${fmt(r.approved, 2)} ${r.unit}` : r.scenarios?.length ? `${r.scenarios.map((x) => fmt(x.value, 2)).join("–")} ${r.unit}` : "–";
+  $("#pv-tabname").textContent = "Reinforcement allowances";
+  $("#pv-stats").innerHTML = `<div class="reochips">${REO_ORDER.map((k) => { const r = get(k), st = REO_ST[r.status] || ["", ""];
+    return `<button class="${PV.reo.sel === k ? "on" : ""}" onclick="pvReo('${k}')"><span>${esc(r.label || k)}</span><b>${val(r)}</b><i class="pill ${st[0]}">${st[1]}</i></button>`; }).join("")}</div>
+    <p class="hint">CES estimating rules ${esc(R[0]?.version || "")}: every figure shows its inputs and arithmetic. Rates you enter are saved per level with your name.</p>`;
+}
+window.pvReo = (k) => { PV.reo.sel = k; renderReoStats(); drawPlan(); renderPlanDetail(); };
+window.pvSetRule = async (rule) => {
+  if (!needReviewer()) return;
+  const num = (id) => { const v = $(id)?.value; return v === undefined || v === "" ? null : parseFloat(v); };
+  const body = { reviewer: reviewer(), rate: num(`#pr-${rule}`), coverage: num(`#pc-${rule}`), overlap: num(`#po-${rule}`) };
+  await api(`/projects/${S.project.id}/rules/${encodeURIComponent(PV.floor)}/${rule}`, { method: "POST", body });
+  toast("Saved"); await openPlan(PV.floor, true);
+};
+function reoPanel() {
+  const d = PV.data, R = d.rules || [], k = PV.reo.sel, r = R.find((x) => x.rule === k);
+  if (!r) return `<p class="hint">The estimating rules are not available for this level yet.</p>`;
+  const st = REO_ST[r.status] || ["", r.status];
+  const area = (r.inputs || {})["slab area (m2)"];
+  const cols = (r.inputs || {})["reviewed columns (nos)"];
+  const rateBox = (unit) => `<div class="row"><input id="pr-${k}" type="number" step="any" placeholder="${esc(unit)}" style="width:110px" value="${r.choice?.rate ?? ""}"/>
+    <button class="primary" onclick="pvSetRule('${k}')">Save rate</button>${r.choice ? `<span class="small muted">by ${esc(r.choice.by || "")}</span>` : ""}</div>`;
+  let body = "";
+  if (k === "edge_reo") {
+    const parts = edgeParts(d), outl = parts.filter((e) => e.kind === "outline"), pens = parts.filter((e) => e.kind !== "outline");
+    const so = outl.reduce((a, e) => a + e.length_m, 0), sp = pens.reduce((a, e) => a + e.length_m, 0);
+    body = parts.length ? `<div class="ws">
+      <div class="wsh">Slab perimeter</div>${facts(outl.map((e) => [`${e.mark} · slab outline${outl.length > 1 ? " (separate slab)" : ""}`, `${e.length_m.toFixed(2)} m`]))}
+      <div class="wsh">Penetration perimeters (stairs, lift cores, openings)</div>
+      ${pens.length ? facts(pens.map((e) => [`${e.mark} · ${penKind(e, d)} · ${e.size_m[0].toFixed(2)} × ${e.size_m[1].toFixed(2)} m`, `${e.length_m.toFixed(2)} m`])) : `<p class="small muted">No penetrations inside the slab.</p>`}
+      ${facts([["Slab perimeter", `${so.toFixed(2)} m`], ["Penetration perimeters", `+${sp.toFixed(2)} m`], ["Edge Reo length", `<b>${(so + sp).toFixed(2)} m</b>`, "tot"]])}
+      <p class="wsline">${outl.map((e) => e.length_m.toFixed(2)).join(" + ")}${pens.length ? " + " + pens.map((e) => e.length_m.toFixed(2)).join(" + ") : ""} = <b>${(so + sp).toFixed(2)} m</b> (each physical edge counted once).</p>
+      <p class="small muted">Measured around the included concrete at 1:${d.scale}. Left-out zones (by others, existing, RC) are outside the slab, so their boundary counts as slab edge.</p>
+      ${d.edge_item && Math.abs(d.edge_item.length_m - (so + sp)) > 0.05 ? `<p class="small muted">Recorded Edge Reo item: ${fmt(d.edge_item.length_m, 2)} m (from the last read).</p>` : ""}
+      ${d.edge_item ? `<div class="row"><span class="pill ${d.edge_item.status === "pending" ? "warn" : "done"}">${d.edge_item.status === "pending" ? "Estimate - accept in the level review" : "Accepted"}</span></div>` : ""}</div>`
+      : `<p class="hint">The edge breakdown appears after the drawing is re-read. Recorded Edge Reo: ${d.edge_item ? fmt(d.edge_item.length_m, 2) + " m" : "none"}.</p>`;
+  } else if (k === "ab" || k === "misc") {
+    const rate = r.choice?.rate;
+    body = `<div class="ws">${facts([["Total slab / pour area", `${fmt(area, 2)} m²`], ["Typical rate", "0.5 kg/m²"], ["Heavily loaded / high crack control / dense PT anchors", "up to 1.0 kg/m²"]])}
+      <p class="wsline">${fmt(area, 2)} m² × 0.5 kg/m² = <b>${fmt(area * 0.5, 2)} kg</b><br>${fmt(area, 2)} m² × 1.0 kg/m² = <b>${fmt(area * 1.0, 2)} kg</b></p>
+      ${rate != null ? `<p class="wsline">Chosen: ${fmt(area, 2)} m² × ${rate} kg/m² = <b>${fmt(r.approved, 2)} kg</b></p>` : ""}
+      <p class="small muted">${k === "ab" ? "Anti-burst: 0.5 kg/m² unless the slab is heavily loaded, has high crack control or many PT anchors per m², then towards 1.0 kg/m²." : "Misc is a contingency allowance on the slab area, 0.5–1.0 kg/m² (like AB)."}</p>
+      ${rateBox("kg/m²")}</div>`;
+  } else if (k === "ps" || k === "sir") {
+    const rate = r.choice?.rate;
+    body = `<div class="ws">${facts([["Columns on this level (reviewed)", `${fmt(cols, 0)} nos`], ["Rate", rate != null ? `${rate} kg/column` : "from design runs - not entered"]])}
+      ${rate != null ? `<p class="wsline">${fmt(cols, 0)} columns × ${rate} kg/column = <b>${fmt(r.approved, 2)} kg</b></p>` : `<p class="wsline">${fmt(cols, 0)} columns × rate (kg/column from the ${k.toUpperCase()} design runs) = –</p>`}
+      <p class="small muted">${k === "ps" ? "PS" : "SIR"} is counted per column; the rate per column comes from the design runs for this job. Columns are highlighted on the plan.</p>
+      ${rateBox("kg/column")}</div>`;
+  } else if (k === "safety_mesh") {
+    const bs = r.beams || [];
+    body = `<div class="ws"><p class="small muted">Mesh placed over beams 350 mm deep or more. Beams are drawn on the plan: green = eligible.</p>
+      ${bs.length ? `<div class="wstable"><table class="tbl small"><thead><tr><th>Beam</th><th>Depth</th><th>Eligible</th><th>Length</th><th>Width</th><th>Plan m²</th></tr></thead><tbody>
+        ${bs.map((b) => `<tr><td>${esc(b.size)}</td><td class="num">${b.depth_mm ?? "?"}</td><td>${b.eligible ? "✓" : b.depth_mm == null ? "?" : "✗"}</td><td class="num">${b.length_m ? b.length_m.toFixed(2) : "–"}</td><td class="num">${b.width_m ?? "?"}</td><td class="num">${b.plan_m2 != null ? b.plan_m2.toFixed(2) : "–"}</td></tr>`).join("")}
+        </tbody></table></div>` : `<p class="hint">No beams on this level.</p>`}
+      ${r.scenarios?.length ? `<p class="wsline">Σ length × width of eligible beams = <b>${fmt(r.scenarios[0].value, 2)} m²</b> (indicative - mesh coverage comes from the issued details).</p>` : ""}
+      <div class="row"><input id="pc-${k}" type="number" step="any" placeholder="coverage m²" style="width:120px" value="${r.choice?.coverage ?? ""}"/><button class="primary" onclick="pvSetRule('${k}')">Save coverage</button></div></div>`;
+  } else if (k === "external_mesh") {
+    const c = r.choice || {};
+    body = `<div class="ws"><p class="small muted">Area of the external slab as per the architect's drawings, not doubled up with Safety Mesh.</p>
+      ${facts([["External slab measured on this structural plan", `${fmt((r.inputs || {})["external slab zones on the drawing (m2)"], 2)} m²`],
+        ["External coverage (architect's drawings)", c.coverage != null ? `${fmt(c.coverage, 2)} m²` : "–"], ["Already under Safety Mesh", c.overlap != null ? `−${fmt(c.overlap, 2)} m²` : "–"],
+        ["External Mesh", r.approved != null ? `<b>${fmt(r.approved, 2)} m²</b>` : "–", "tot"]])}
+      ${c.coverage != null && c.overlap != null ? `<p class="wsline">${fmt(c.coverage, 2)} − ${fmt(c.overlap, 2)} = <b>${fmt(Math.max(0, c.coverage - c.overlap), 2)} m²</b></p>` : ""}
+      <div class="row"><input id="pc-${k}" type="number" step="any" placeholder="coverage m²" style="width:120px" value="${c.coverage ?? ""}"/>
+      <input id="po-${k}" type="number" step="any" placeholder="overlap m²" style="width:110px" value="${c.overlap ?? ""}"/><button class="primary" onclick="pvSetRule('${k}')">Save</button></div></div>`;
+  }
+  return `<div class="eyebrow">Reinforcement › ${esc(r.label)}</div><h3>${esc(r.label)}</h3>
+    <div class="row small"><span class="pill ${st[0]}">${st[1]}</span><span class="hint">${esc(r.reason)}</span></div>
+    <p class="small"><b>Rule:</b> ${esc(r.basis)}</p>${body}`;
 }

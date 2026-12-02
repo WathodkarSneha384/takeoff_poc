@@ -31,9 +31,15 @@ def applies(sheet: SheetSource) -> bool:
     up = [t.upper() for t in titles if t]
     if not up or any(w in up[0] for w in cfg.get("skip_titles", [])):
         return False
+    if sheet.meta.get("discipline") == "architectural":
+        return False                      # an architect's plan is reference (external areas), not the structure
     if classify_floor(titles[0])[0] == "Unassigned":
         return False
-    return any(any(w in t for w in cfg.get("measure_titles", [])) for t in up)
+    if any(any(w in t for w in cfg.get("measure_titles", [])) for t in up):
+        return True
+    # any level plan ('LEVEL 1 PLAN - SHEET 1', 'GROUND SLAB PROFILE PLAN') of a structural sheet
+    import re as _re
+    return bool(_re.search(r"\bPLAN\b", up[0]))
 
 
 class DrawingExtractor:
@@ -63,12 +69,12 @@ class DrawingExtractor:
                                             "set the main slab so untagged areas get a thickness"})
         src = f"measured from the drawing at 1:{m.scale}"
         for z in m.zones:
-            size = z.thickness if z.kind in ("tagged", "rc", "excluded") else dflt
+            size = z.thickness if z.kind in ("tagged", "rc", "excluded", "ext") else dflt
             # min-thickness tags stay in the main slab and are listed on the drawing, not asked about
             conf = 1.0 if z.kind == "default" else (0.8 if z.kind == "min" and z.include else 0.5)
             note = z.reason or ("main slab" if z.kind == "default" else f"zone tagged {z.tag}")
             res.items.append(ExtractedItem(
-                category=main_cat, size=size or "", area_m2=z.area_m2, basis="measured", confidence=conf,
+                category=main_cat + "_ext" if z.kind == "ext" else main_cat, size=size or "", area_m2=z.area_m2, basis="measured", confidence=conf,
                 notes=note,
                 evidence={"source": "drawing", "zone": z.id, "zone_kind": z.kind, "tag": z.tag, "pour": 1,
                           "include": z.include, "reason": z.reason, "scale": m.scale,

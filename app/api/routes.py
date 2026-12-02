@@ -411,9 +411,21 @@ def _calc_levels(s: Session, pid: int, sheets) -> list[dict]:
     floors = sorted({sh.floor for sh in sheets if sh.extractor == "drawing" and sh.render_path and sh.review_status != "n/a"})
     for fl in floors:
         try:
-            d = level_drawing(pid, fl, s)
+            d0 = level_drawing(pid, fl, s=s)
         except Exception:  # noqa: BLE001 - a level without a measured drawing is simply skipped
             continue
+        sheets = d0.get("sheets") or [{"id": d0["sheet_id"], "part": ""}]
+        for n_sh, shp in enumerate(sheets):
+            d = d0 if shp["id"] == d0["sheet_id"] else level_drawing(pid, fl, sheet=shp["id"], s=s)
+            lv = _calc_one(d, fl if len(sheets) == 1 else f"{fl} · {shp['part']}")
+            lv["rules"] = d0.get("rules", []) if n_sh == len(sheets) - 1 else []
+            lv["edge_parts"] = d.get("edge_parts", [])
+            out.append(lv)
+    return out
+
+
+def _calc_one(d: dict, fl: str) -> dict:
+    if True:
         stairs = [o["r"] for o in d.get("observations") or [] if o.get("parent") == "CAT-STAIR"] + \
                  [h["rect"] for h in d.get("held") or [] if h.get("kind") == "stair" and h.get("rect")]
 
@@ -441,9 +453,8 @@ def _calc_levels(s: Session, pid: int, sheets) -> list[dict]:
                                               "status": "approved" if rn.get("decided") else "draft",
                                               "method": "measured along the setdown outline" if rn.get("method") == "outline"
                                               else "step edge at the level marker" if rn["kind"] == "fold" else "measured on the plan"})
-        out.append({"floor": fl, "scale": d.get("scale"), "sheet": d.get("title", ""), "rows": rows,
-                    "runs": [{"name": k, "parts": v} for k, v in runs.items()]})
-    return out
+        return {"floor": fl, "scale": d.get("scale"), "sheet": d.get("title", ""), "rows": rows,
+                "runs": [{"name": k, "parts": v} for k, v in runs.items()]}
 
 
 # ------------------------------------------------------------------ guided review (step 3) + preview (step 4)
@@ -728,15 +739,19 @@ def reopen_one_level(pid: int, floor: str, body: LevelReviewIn, s: Session = DB)
 
 
 @router.get("/projects/{pid}/levels/{floor}/drawing")
-def level_drawing(pid: int, floor: str, s: Session = DB) -> dict:
+def level_drawing(pid: int, floor: str, sheet: Optional[int] = None, s: Session = DB) -> dict:
     """Everything the interactive level drawing needs: the clean sheet image, each measured
     zone (outline, mark, area, workbook row, review status), column marks, and per-row
     totals next to the client's hand takeoff."""
     import json as _json
     from app.glossary.loader import categories as _cats
     from app.review.levels import SLAB_CATS
-    sh = s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor, Sheet.extractor == "drawing",
-                                    Sheet.review_status != "n/a")).first()
+    from app.pipeline import sheet_part
+    parts = sorted([x for x in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor,
+                                                         Sheet.extractor == "drawing", Sheet.review_status != "n/a")).all()
+                    if x.render_path and Path(x.render_path).with_suffix(".json").exists()],
+                   key=lambda x: (sheet_part(x.title), x.page_index))
+    sh = next((x for x in parts if x.id == sheet), parts[0] if parts else None)
     if not sh or not sh.render_path:
         raise HTTPException(404, "No measured drawing for this level")
     geo_path = Path(sh.render_path).with_suffix(".json")
@@ -826,13 +841,31 @@ def level_drawing(pid: int, floor: str, s: Session = DB) -> dict:
             "revision": lvinfo.get("revision", {}), "pours": lvinfo.get("pours", {"count": 1}), "uno": lvinfo.get("uno"),
             "amendments": lvinfo.get("amendments", []),
             "ai": __import__("app.review.explain", fromlist=["ai_status"]).ai_status(s.get(Project, pid)),
-            "observations": _observations(s, pid, floor),
+            "observations": _observations(s, pid, floor, sh.id),
+            "sheets": [{"id": x.id, "title": x.title, "part": sheet_part(x.title) or f"Page {x.page_index + 1}",
+                        "page": x.page_index + 1} for x in parts],
             "held": __import__("app.review.levels", fromlist=["held_zones"]).held_zones(
                 [sh for sh in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor,
                                                         Sheet.review_status != "n/a")).all()],
                 ((s.get(Project, pid).level_settings or {}).get(floor) or {})),
             "has_client": bool(checks), "runs": misc, "walls": walls, "wall_candidates": wall_cands,
-            "client_misc": client_misc}
+            "client_misc": client_misc, "edge_parts": geo.get("edge_parts", []),
+            "edge_item": next(({"id": it.id, "length_m": it.length_m, "status": it.status} for it in items
+                               if it.category == "edge_reo" and it.status != "rejected"), None),
+            "beams": [{"id": it.id, "size": it.size, "length_m": it.length_m, "status": it.status,
+                       "ref": it.element_ref} for it in items if it.category == "beam" and it.status != "rejected"],
+            "rules": _level_rules_safe(s, pid, lvinfo)}
+
+
+def _level_rules_safe(s: Session, pid: int, lvinfo: dict) -> list:
+    """The CES estimating rules (Edge Reo, AB, Misc, PS, SIR, Safety / External Mesh) for the level."""
+    if not lvinfo:
+        return []
+    try:
+        from app.review.rules import level_rules
+        return level_rules(s, pid, lvinfo)
+    except Exception:  # noqa: BLE001 - the drawing view never fails because of a rule
+        return []
 
 
 @router.get("/sheets/{sid}/clean")
@@ -1108,13 +1141,13 @@ def _sheet_numbers(s: Session, pid: int) -> dict[str, int]:
     return out
 
 
-def _observations(s: Session, pid: int, floor: str) -> list:
+def _observations(s: Session, pid: int, floor: str, sheet_id: Optional[int] = None) -> list:
     """The drawing inventory of the level's measured sheet, with section callouts linked to the
     section sheet in the same tender when it was uploaded."""
     import json as _json
     sh = next((x for x in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor,
                                                      Sheet.extractor == "drawing", Sheet.review_status != "n/a")).all()
-               if x.render_path), None)
+               if x.render_path and (sheet_id is None or x.id == sheet_id)), None)
     if sh is None:
         return []
     g = Path(sh.render_path).with_suffix(".json")

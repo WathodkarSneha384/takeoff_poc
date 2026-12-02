@@ -103,6 +103,17 @@ def level_rules(s: Session, pid: int, level: dict) -> list[dict]:
     # Safety mesh
     x = base("safety_mesh")
     x["inputs"] = {f"beams >= {min_d} mm deep": len(eligible), "beams with unknown depth": len(unknown_depth)}
+
+    def width_m(size: str) -> float | None:
+        m = re.search(r"(\d+)\s*W", size or "")
+        return int(m.group(1)) / 1000 if m else None
+    x["beams"] = [{"id": b.id, "size": b.size, "depth_mm": depth(b.size), "width_m": width_m(b.size), "length_m": r2(b.length_m),
+                   "eligible": (depth(b.size) or 0) >= min_d,
+                   "plan_m2": r2(b.length_m * width_m(b.size)) if width_m(b.size) and b.length_m else None} for b in beams]
+    known = [bb for bb in x["beams"] if bb["eligible"] and bb["plan_m2"]]
+    if eligible:
+        x["scenarios"] = [{"label": "beam plan area (length x width) of the eligible beams with both known", "rate": None,
+                           "value": r2(sum(bb["plan_m2"] for bb in known))}]
     if unknown_depth:
         x["reason"] = "Some beam depths are unknown - confirm the beam sections first."
     elif not eligible:
@@ -116,6 +127,8 @@ def level_rules(s: Session, pid: int, level: dict) -> list[dict]:
     # External mesh
     x = base("external_mesh")
     x["inputs"] = {"external slab zones on the drawing (m2)": r2(ext_area)}
+    if ext_area:
+        x["scenarios"] = [{"label": "external slab zones measured on the structural plan", "rate": None, "value": r2(ext_area)}]
     c = x["choice"] or {}
     sm = next((o for o in out if o["rule"] == "safety_mesh"), None)
     if c.get("coverage") is not None and c.get("overlap") is not None and sm and sm["status"] == "resolved":

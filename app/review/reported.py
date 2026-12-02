@@ -119,7 +119,7 @@ def compare(s: Session, pid: int, floor: str) -> dict:
     pour = int(rep.get("pour", 1) or 1)
     try:
         from app.api.routes import level_drawing
-        d = level_drawing(pid, floor, s)
+        d = level_drawing(pid, floor, s=s)
     except Exception:
         d = None
     lv = next((l for l in project_levels(s, pid)["levels"] if l["floor"] == floor), None)

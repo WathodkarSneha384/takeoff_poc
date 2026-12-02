@@ -425,3 +425,16 @@ details.ws.sub2 { margin: 4px 0 8px; } details.ws.sub2 > summary { font-weight: 
 .wstable table { width: 100%; } .wstable th { position: sticky; top: 0; background: #faf5ec; }
 button.refbtn { display: block; width: 100%; text-align: left; margin: 3px 0; padding: 5px 8px; border: 1px solid #eee3d2; border-radius: 6px; background: #fff; font-size: 12px; cursor: pointer; }
 button.refbtn:hover { border-color: #e07b06; background: #fffaf2; }
+
+/* reinforcement allowances */
+.reochips { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.reochips button { display: grid; gap: 2px; text-align: left; padding: 7px 9px; border: 1px solid #eee3d2; border-radius: 8px; background: #fff; cursor: pointer; }
+.reochips button.on { border-color: #e07b06; box-shadow: 0 0 0 2px rgba(224,123,6,.18); }
+.reochips span { font-size: 12px; color: #6b7280; } .reochips b { font-size: 15px; } .reochips i { font-style: normal; justify-self: start; font-size: 10px; }
+#pv-svg polygon.reo-edge { fill: none; stroke: #e07b06; stroke-width: 5; stroke-linejoin: round; pointer-events: stroke; cursor: help; }
+#pv-svg polygon.reo-edge.penetration { stroke: #c2410c; stroke-dasharray: 8 4; fill: rgba(194,65,12,.08); pointer-events: all; }
+#pv-svg text.reo-lbl { font: 700 13px system-ui; fill: #9a3412; paint-order: stroke; stroke: #fff; stroke-width: 4px; pointer-events: none; }
+#pv-svg polygon.reo-area { fill: rgba(224,123,6,.16); stroke: #e07b06; stroke-width: 2; pointer-events: none; }
+#pv-svg line.reo-beam { stroke: #9ca3af; stroke-width: 10; stroke-opacity: .6; stroke-linecap: round; }
+#pv-svg line.reo-beam.ok { stroke: #16a34a; }
+.sheetpick { display: inline-flex; gap: 4px; margin-right: 8px; } .sheetpick button { padding: 4px 10px; } .sheetpick button.on { background: #1f3a5f; color: #fff; border-color: #1f3a5f; }

@@ -378,6 +378,8 @@ def _calc_sheet(wb, calcs: list[dict]) -> None:
             for c in range(1, 12):
                 ws.cell(ws.max_row, c).font = tot
                 ws.cell(ws.max_row, c).border = top
+        if lv.get("rules") or lv.get("edge_parts"):
+            _reo_block(ws, lv, tot, top)
     for col, wd in zip("ABCDEFGHIJK", (12, 18, 22, 22, 11, 44, 13, 11, 11, 16, 60)):
         ws.column_dimensions[col].width = wd
     for row in ws.iter_rows(min_row=2):
@@ -385,6 +387,62 @@ def _calc_sheet(wb, calcs: list[dict]) -> None:
             c.number_format = "0.00"
         row[5].alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "A2"
+
+
+def _reo_block(ws, lv: dict, tot, top) -> None:
+    """Reinforcement allowances for the level: the inputs, the rate cell and the result as a formula,
+    so CES can change a rate in the workbook and see the result move."""
+    from openpyxl.styles import Font, PatternFill
+    hdr = PatternFill("solid", fgColor="FFF3E0")
+    fl = lv["floor"].split(" · ")[0]
+    ws.append([fl, "Reinforcement", "Rule / input", "", "Quantity", "Unit", "Rate", "Result", "", "Status", "Basis"])
+    for c in range(1, 12):
+        ws.cell(ws.max_row, c).fill = hdr
+        ws.cell(ws.max_row, c).font = Font(bold=True)
+    parts = lv.get("edge_parts") or []
+    if parts:
+        first = ws.max_row + 1
+        o = p_ = 0
+        for e in parts:
+            if e["kind"] == "outline":
+                o += 1
+                name = f"E{o} slab perimeter"
+            else:
+                p_ += 1
+                name = f"P{p_} penetration {e['size_m'][0]:.2f} x {e['size_m'][1]:.2f} m"
+            ws.append([lv["floor"], "Edge Reo", name, "", e["length_m"], "m", None, None, None, "", "perimeter, each edge once"])
+        last = ws.max_row
+        ws.append([lv["floor"], "Edge Reo", "Slab perimeter + all penetration perimeters", "", f"=SUM(E{first}:E{last})", "m",
+                   None, f"=E{ws.max_row + 1 - 1}", None, "", "stairs, lift cores and openings included"])
+        r = ws.max_row
+        ws.cell(r, 8, f"=E{r}")
+        for c in range(1, 12):
+            ws.cell(r, c).font = tot
+            ws.cell(r, c).border = top
+    for rule in lv.get("rules") or []:
+        k = rule["rule"]
+        if k == "edge_reo":
+            continue
+        inp = rule.get("inputs") or {}
+        qty = next(iter(inp.values()), None)
+        unit = {"ab": "m2", "misc": "m2", "ps": "nos", "sir": "nos"}.get(k, "m2")
+        rate = (rule.get("choice") or {}).get("rate")
+        if k in ("ab", "misc") and rate is None:
+            rate = 0.5
+        row = [fl, rule["label"], next(iter(inp.keys()), ""), "", qty, unit, rate, None, None,
+               rule.get("status", ""), rule.get("basis", "")]
+        if k in ("safety_mesh", "external_mesh"):
+            sc = (rule.get("scenarios") or [{}])[0].get("value") if rule.get("scenarios") else None
+            row[4], row[5], row[6] = (rule.get("approved") if rule.get("approved") is not None else sc), "m2", None
+            row[2] = ("mesh coverage over beams >= 350 mm deep" if k == "safety_mesh"
+                      else "external slab (architect's drawings) less Safety Mesh overlap")
+        ws.append(row)
+        r = ws.max_row
+        if k in ("ab", "misc", "ps", "sir"):
+            ws.cell(r, 8, f'=IF(G{r}="","",E{r}*G{r})')
+            ws.cell(r, 7).fill = PatternFill("solid", fgColor="FFFDE7")      # editable rate
+        else:
+            ws.cell(r, 8, f"=E{r}")
 
 
 # --------------------------------------------------------------------- from DB

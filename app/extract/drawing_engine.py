@@ -77,6 +77,7 @@ class SheetMeasure:
     profiles: list[dict] = field(default_factory=list)  # leader-linked hexagons held for profile review
     stairs: list[dict] = field(default_factory=list)    # stair graphics / labels held for review (no deduction)
     observations: list[dict] = field(default_factory=list)  # drawing inventory (every mark, categorised)
+    edge_parts: list[dict] = field(default_factory=list)  # edge reo: slab outline(s) + each penetration perimeter
 
     @property
     def included_m2(self) -> float:
@@ -756,8 +757,9 @@ def _simplify(pts, tol):
     return [tuple(p) for p in first[k1]] + [tuple(p) for p in second[k2][1:-1]]
 
 
-def _rings(mask, min_px=20, tol=1.2):
-    """Outer boundaries and hole boundaries of every blob in mask, simplified."""
+def _rings(mask, min_px=20, tol=1.2, kinds=False):
+    """Outer boundaries and hole boundaries of every blob in mask, simplified.
+    kinds=True returns (ring, is_hole) pairs."""
     out = []
     lab, n = ndi.label(mask, structure=np.ones((3, 3)))
     for i, sl in enumerate(ndi.find_objects(lab), start=1):
@@ -767,7 +769,8 @@ def _rings(mask, min_px=20, tol=1.2):
         oy, ox = sl[0].start, sl[1].start
         ring = _simplify(_trace(sub), tol)
         if len(ring) >= 3:
-            out.append([(y + oy, x + ox) for y, x in ring])
+            r0 = [(y + oy, x + ox) for y, x in ring]
+            out.append((r0, False) if kinds else r0)
         holes = ndi.binary_fill_holes(sub) & ~sub
         hl, hn = ndi.label(holes)
         for j, hs in enumerate(ndi.find_objects(hl), start=1):
@@ -776,13 +779,268 @@ def _rings(mask, min_px=20, tol=1.2):
                 continue
             r = _simplify(_trace(hsub), tol)
             if len(r) >= 3:
-                out.append([(y + oy + hs[0].start, x + ox + hs[1].start) for y, x in r])
+                r1 = [(y + oy + hs[0].start, x + ox + hs[1].start) for y, x in r]
+                out.append((r1, True) if kinds else r1)
     return out
 
 
 def _ring_length(ring) -> float:
     a = np.asarray(ring + ring[:1], float)
     return float(np.hypot(*np.diff(a, axis=0).T).sum())
+
+
+# ------------------------------------------------------------------ columns named by a schedule (CC-A, BL1, SC-2)
+def schedule_columns(pg, plan_box) -> list[dict]:
+    """Column marks that refer to the sheet's column schedule instead of a numbered circle tag:
+    'CC-A' / 'PC-A' (concrete column type A), 'BL1' (blade column), 'SC-2' (steel column).
+    Each label on the plan is one column; schedule and legend tables are ignored."""
+    box = fitz.Rect(plan_box)
+    box = fitz.Rect(box.x0 - box.width * 0.15, box.y0 - box.height * 0.7, box.x1 + box.width * 0.15, box.y1 + box.height * 0.7)
+    words = pg.get_text("words")
+    unders = [((u[0] + u[2]) / 2, (u[1] + u[3]) / 2) for u in words if u[4].upper() in ("UNDER", "BELOW", "U/S")]
+    out = []
+    for w in words:
+        t = w[4]
+        if re.fullmatch(r"(?:CC|PC)-[A-Z]\d?", t):
+            kind = "column"
+        elif re.fullmatch(r"BL\d{1,2}", t):
+            kind = "column"
+        elif re.fullmatch(r"SC-\d{1,2}", t):
+            kind = "steel"
+        else:
+            continue
+        cx, cy = (w[0] + w[2]) / 2, (w[1] + w[3]) / 2
+        if not box.contains(fitz.Point(cx, cy)):
+            continue
+        if any(abs(ux - cx) < 22 and abs(uy - cy) < 22 for ux, uy in unders):
+            kind = "under"                      # 'CC-A UNDER': the column is below this slab, not on it
+        out.append({"label": f"{t}#{len(out) + 1}", "kind": kind, "x": cx, "y": cy, "circle_seen": True, "schedule": t})
+    return out
+
+
+# ------------------------------------------------------------------ concrete shading as a raster image
+def _image_fill_mask(doc, pg, W, H, mpp):
+    """Some exports draw the concrete shading as a translucent raster image (grey with a soft mask)
+    under the vector linework. The shaded pixels (alpha > 0, mid grey) are the concrete."""
+    out = None
+    try:
+        imgs = pg.get_images(full=True)
+    except Exception:  # noqa: BLE001
+        return None
+    for img in imgs:
+        xref, smask = img[0], img[1]
+        if not smask:
+            continue
+        try:
+            rects = pg.get_image_rects(xref)
+        except Exception:  # noqa: BLE001
+            continue
+        for r in rects:
+            if r.width * r.height * mpp * mpp < 30:          # logos, small inserts
+                continue
+            pix = fitz.Pixmap(doc, xref)
+            if pix.n not in (1, 3):
+                pix = fitz.Pixmap(fitz.csRGB, pix)
+            a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)
+            grey = a.mean(axis=2) if pix.n == 3 else a[..., 0]
+            sm = fitz.Pixmap(doc, smask)
+            alpha = np.frombuffer(sm.samples, np.uint8).reshape(sm.height, sm.width)
+            if alpha.shape != grey.shape:
+                alpha = np.array(Image.fromarray(alpha).resize((pix.width, pix.height), Image.NEAREST))
+            sel = (alpha > 0) & (grey > 60) & (grey < 235)
+            if sel.mean() < 0.02:
+                continue
+            rr = r * pg.rotation_matrix
+            x0, y0 = int(round(min(rr.x0, rr.x1) * S)), int(round(min(rr.y0, rr.y1) * S))
+            w_, h_ = max(1, int(round(abs(rr.x1 - rr.x0) * S))), max(1, int(round(abs(rr.y1 - rr.y0) * S)))
+            if pg.rotation:
+                sel = np.rot90(sel, k=-pg.rotation // 90)
+            piece = np.array(Image.fromarray((sel * 255).astype(np.uint8)).resize((w_, h_), Image.NEAREST)) > 0
+            if out is None:
+                out = np.zeros((H, W), bool)
+            y1, x1 = min(H, y0 + h_), min(W, x0 + w_)
+            out[y0:y1, x0:x1] |= piece[:y1 - y0, :x1 - x0]
+    return out
+
+
+# ------------------------------------------------------------------ outline mode (no concrete fill)
+SLAB_MARK = re.compile(r"^([A-Z]{1,3}\d?)-(\d{3,4})$")
+
+
+def slab_legend(pg) -> dict:
+    """The drawing's own slab dictionary: 'GS-230 DENOTES MIN 230 THICK P/T SLAB ON GROUND ...'.
+    {code: {thickness, desc, pt, rc, ground, paving}} - read from this sheet's notes, never assumed."""
+    text = re.sub(r"\s+", " ", pg.get_text())
+    out = {}
+    for m in re.finditer(r"(?=\b([A-Z]{1,3}\d?)-(\d{3,4})\s+DENOTES\s+(.{0,220}))", text):
+        desc = re.split(r"\b[A-Z]{1,3}\d?-\d{3,4}\s+DENOTES|\bPAVING SLABS\b", m.group(3))[0]
+        out[m.group(1)] = {"desc": desc.strip()[:200], "thickness": m.group(2)}
+    for m in re.finditer(r"PAVING SLABS\s*'?([A-Z]{1,3}\d?)'?\s*TO BE\s*(\d{2,4})\s*THICK(.{0,160})", text):
+        out.setdefault(m.group(1), {"desc": f"Paving slab {m.group(2)} thick{m.group(3)}".strip()[:200], "thickness": m.group(2)})
+    for k, v in out.items():
+        d = v["desc"].upper()
+        v.update(pt=bool(re.search(r"P/T|POST[- ]?TENSION", d)), rc=bool(re.search(r"REINFORCED", d)) and not re.search(r"P/T|POST", d),
+                 ground=bool(re.search(r"ON GROUND|ON ENGINEERED FILL|ON FILL", d)), paving=k.startswith("PS") or "PAVING" in d)
+    return out
+
+
+def box_marks(pg, drawings) -> list[dict]:
+    """Thickness boxes ('200' in a box, 'PT' / 'RC' beside it) when the sheet's legend says the box
+    denotes the (minimum) slab thickness. Ranges ('180-220') are tapered slabs: the minimum is used."""
+    text = re.sub(r"\s+", " ", pg.get_text()).upper()
+    if not re.search(r"DENOTES\s+(?:MINIMUM\s+)?SLAB\s+THICKNESS", text):
+        return []
+    words = pg.get_text("words")
+    out = []
+    for b in pg.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            t = "".join(sp["text"] for sp in l["spans"]).strip()
+            m = re.fullmatch(r"(\d{3,4})(?:\s*-\s*(\d{3,4}))?", t)
+            if not m:
+                continue
+            x0, y0, x1, y1 = l["bbox"]
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            # a thickness box: the number sits inside a small rectangle
+            boxed = any(p["rect"].contains(fitz.Point(cx, cy)) and 12 < p["rect"].width < 60 and 7 < p["rect"].height < 30
+                        and any(it[0] in ("re", "qu") for it in p["items"]) for p in drawings if p.get("color") is not None)
+            if not boxed:
+                continue
+            sys_ = next((w[4].upper() for w in words if w[4].upper() in ("PT", "RC", "P/T")
+                         and abs((w[0] + w[2]) / 2 - cx) < 20 and 0 < (w[1] + w[3]) / 2 - cy < 22), "")
+            if not sys_:
+                continue
+            rc = sys_ == "RC"
+            out.append({"text": f"{t} {sys_}", "code": t, "t": m.group(1), "x": cx, "y": cy, "in_legend": True,
+                        "info": {"desc": ("minimum " if True else "") + f"{t} mm {'reinforced' if rc else 'post-tensioned'} slab"
+                                 + (" (tapered range - minimum used)" if m.group(2) else ""),
+                                 "thickness": m.group(1), "pt": not rc, "rc": rc, "ground": False, "paving": False}})
+    return out
+
+
+def slab_marks(pg) -> list[dict]:
+    """Standalone slab labels on the plan (a whole text line such as 'GS-230'); legend lines are not marks."""
+    legend = slab_legend(pg)
+    out = []
+    for b in pg.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            t = "".join(sp["text"] for sp in l["spans"]).strip()
+            m = SLAB_MARK.match(t)
+            if not m:
+                continue
+            x0, y0, x1, y1 = l["bbox"]
+            info = legend.get(m.group(1), {})
+            out.append({"text": t, "code": m.group(1), "t": m.group(2), "x": (x0 + x1) / 2, "y": (y0 + y1) / 2,
+                        "in_legend": bool(info), "info": info})
+    return out
+
+
+def _outline_mask(drawings, W, H, marks, mpp):
+    """Slab regions bounded by the solid heavy linework that encloses each slab mark.
+    A mark whose region is open to the sheet edge is returned as unresolved (no boundary is invented)."""
+    im = Image.new("L", (W, H), 0)
+    dr = ImageDraw.Draw(im)
+    for p in drawings:
+        c = p.get("color")
+        if c is None or max(c) > 0.35 or (p.get("width") or 0) < 0.6:
+            continue
+        dsh = str(p.get("dashes") or "")
+        if dsh and not dsh.startswith("[]"):
+            continue                                   # dashed / hidden lines are not slab edges
+        for it in p["items"]:
+            if it[0] == "l":
+                dr.line([(it[1].x * S, it[1].y * S), (it[2].x * S, it[2].y * S)], fill=255, width=3)
+            elif it[0] == "re":
+                r = it[1]
+                dr.rectangle([r.x0 * S, r.y0 * S, r.x1 * S, r.y1 * S], outline=255, width=3)
+            elif it[0] == "c":
+                dr.line([(q.x * S, q.y * S) for q in it[1:5]], fill=255, width=3)
+    raw = np.array(im) > 0
+    del im, dr
+    # close drafting gaps; if a slab mark still leaks to the sheet edge, close harder (recorded as provisional)
+    for it_ in (2, 6, 12):
+        lines = ndi.binary_closing(raw, structure=np.ones((3, 3)), iterations=it_)
+        lab, n = ndi.label(~lines)
+        del lines
+        border = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]).tolist()))
+        leaks = 0
+        for mk in marks:
+            yy, xx = int(mk["y"] * S), int(mk["x"] * S)
+            if 0 <= yy < lab.shape[0] and 0 <= xx < lab.shape[1] and int(lab[yy, xx]) in border:
+                leaks += 1
+        if not leaks:
+            break
+    gap_mm = round((2 * it_ + 3) / S * mpp * 1000)
+    del raw
+    m = np.zeros(lab.shape, bool)
+    objs = ndi.find_objects(lab)
+    chosen, unresolved = set(), []
+    for mk in marks:
+        mk["gap_closed_mm"] = gap_mm if it_ > 2 else 0
+        yy, xx = int(mk["y"] * S), int(mk["x"] * S)
+        if not (0 <= yy < lab.shape[0] and 0 <= xx < lab.shape[1]):
+            continue
+        win = lab[max(0, yy - 6):yy + 7, max(0, xx - 6):xx + 7]
+        vals = [int(v) for v in np.unique(win) if v]
+        # the label sits on top of its region; text glyphs are not linework here, so the centre pixel is in it
+        lid = int(lab[yy, xx]) or (max(vals, key=lambda v: np.count_nonzero(win == v)) if vals else 0)
+        if not lid or lid in border:
+            unresolved.append(dict(mk, why="its region is open to the sheet edge - no closed boundary on this sheet"))
+            continue
+        sl = objs[lid - 1]
+        area = np.count_nonzero(lab[sl] == lid) * (mpp / S) ** 2
+        if area < 1.0 or (mk.get("info", {}).get("paving") and area < 15):
+            unresolved.append(dict(mk, why=f"its enclosed region is only {area:.2f} m2 - a box around the label, not the slab boundary"))
+            continue
+        mk["region"] = lid
+        if lid not in chosen:
+            chosen.add(lid)
+            m[sl] |= lab[sl] == lid
+    # A slab region continues across interior detail lines (edge-beam strips, setdown boxes, pile caps):
+    # absorb enclosed, unlabelled neighbours that share a line with it - never one open to the sheet edge
+    # or one carrying a different slab mark.
+    marked = {mk["region"] for mk in marks if "region" in mk}
+    del m
+    # Each slab region grows separately across interior detail lines (edge-beam strips, setdown boxes,
+    # pile caps): enclosed, unlabelled neighbours inside its own extent - never one open to the sheet
+    # edge or one carrying a slab mark. Regions never merge with each other.
+    reg = np.zeros(lab.shape, np.int16)
+    taken = set(marked)
+    for gi, lid0 in enumerate(sorted(chosen, key=lambda l: -np.count_nonzero(lab[objs[l - 1]] == l)), start=1):
+        sl0 = objs[lid0 - 1]
+        e = (sl0[0].start, sl0[0].stop, sl0[1].start, sl0[1].stop)
+        group, frontier = {lid0}, {lid0}
+        for _ in range(4):
+            if not frontier:
+                break
+            nb = set()
+            for lid in frontier:
+                sl = objs[lid - 1]
+                pad = tuple(slice(max(0, q.start - 6), q.stop + 6) for q in sl)
+                g = ndi.binary_dilation(lab[pad] == lid, iterations=5)
+                nb |= set(int(v) for v in np.unique(lab[pad][g]) if v)
+            frontier = set()
+            for lid in nb - group - taken:
+                if lid in border:
+                    continue
+                sl = objs[lid - 1]
+                if sl[0].start >= e[0] - 4 and sl[0].stop <= e[1] + 4 and sl[1].start >= e[2] - 4 and sl[1].stop <= e[3] + 4:
+                    group.add(lid)
+                    frontier.add(lid)
+        taken |= group
+        y0_, y1_ = max(0, e[0] - 10), min(lab.shape[0], e[1] + 10)
+        x0_, x1_ = max(0, e[2] - 10), min(lab.shape[1], e[3] + 10)
+        g = np.isin(lab[y0_:y1_, x0_:x1_], list(group))
+        g = ndi.binary_closing(g, structure=np.ones((3, 3)), iterations=4)
+        g = ndi.binary_fill_holes(g)
+        g = ndi.binary_dilation(g, iterations=1)
+        view = reg[y0_:y1_, x0_:x1_]
+        view[g & (view == 0)] = gi
+        for mk in marks:
+            if mk.get("region") == lid0:
+                mk["group"] = gi
+    del lab
+    m = reg
+    return m, unresolved
 
 
 # ------------------------------------------------------------------ main
@@ -840,6 +1098,39 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
                 dr.rectangle([x0 * S, y0 * S, x1 * S, y1 * S], fill=0)
     m = np.array(im) > 0
     del im, dr
+    outline_mode, marks, unresolved_marks, regions = False, [], [], None
+    image_mode = False
+    if np.count_nonzero(m) * px_m2 < 20:
+        im_m = None   # raster shading marks band beams on the sheets seen so far (AE), not the slab - not used as slab
+        if im_m is not None and np.count_nonzero(im_m) * px_m2 >= 20:
+            # concrete shading supplied as a translucent raster under the linework (AE / Revit exports)
+            for k_, v in diags.items():
+                if len(v) == 2:
+                    x0_, y0_, x1_, y1_ = [c * 2 for c in k_]
+                    if (x1_ - x0_) * mpp >= 0.6 and (y1_ - y0_) * mpp >= 0.6:
+                        im_m[int(y0_ * S):int(y1_ * S), int(x0_ * S):int(x1_ * S)] = False
+            m, image_mode = im_m, True
+    def _largest(mm):              # largest connected fill piece (m2), on a 1/4 grid
+        lb, k_ = ndi.label(mm[::4, ::4])
+        return float(np.bincount(lb.ravel())[1:].max()) * px_m2 * 16 if k_ else 0.0
+    if _largest(m) < 20:
+        marks = [mk for mk in slab_marks(pg) if mk["in_legend"]]
+        if not marks:
+            marks = box_marks(pg, drawings)
+            shade = _image_fill_mask(doc, pg, W, H, mpp) if marks else None
+            if shade is not None:      # boxes inside the band-beam shading give the band depth, not the slab
+                marks = [mk for mk in marks if not shade[min(H - 1, int(mk["y"] * S)), min(W - 1, int(mk["x"] * S))]]
+                del shade
+        if marks:
+            m, unresolved_marks = _outline_mask(drawings, W, H, marks, mpp)
+            for k_, v in diags.items():            # crossed boxes are still openings
+                if len(v) == 2:
+                    x0_, y0_, x1_, y1_ = [c * 2 for c in k_]
+                    if (x1_ - x0_) * mpp >= 0.6 and (y1_ - y0_) * mpp >= 0.6:
+                        m[int(y0_ * S):int(y1_ * S), int(x0_ * S):int(x1_ * S)] = 0
+            outline_mode = bool(m.any())
+            regions = m
+            m = m > 0
     m = ndi.binary_opening(m, iterations=1)
     # Memory: work per object slice (no full-sheet int64 temporaries) - a 1 GB host must fit.
     lab, k = ndi.label(m)
@@ -848,9 +1139,13 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
     objs = ndi.find_objects(lab)
     sizes = np.array([np.count_nonzero(lab[sl] == i + 1) for i, sl in enumerate(objs)], float) * px_m2
     main = int(np.argmax(sizes))
-    if sizes[main] < 20:
+    if (sizes.sum() if outline_mode else sizes[main]) < 20:
         return SheetMeasure(ok=False, scale=n, notes=["concrete area too small - not a slab plan"])
     mb = objs[main]
+    if outline_mode:        # every region around a slab mark belongs to the plan
+        ys0 = min(o[0].start for o in objs); ys1 = max(o[0].stop for o in objs)
+        xs0 = min(o[1].start for o in objs); xs1 = max(o[1].stop for o in objs)
+        mb = (slice(ys0, ys1), slice(xs0, xs1))
     pad_y, pad_x = int((mb[0].stop - mb[0].start) * 0.1), int((mb[1].stop - mb[1].start) * 0.1)
     keep = []
     for i, sl in enumerate(objs):    # same plan only (part plans elsewhere on the sheet use other scales)
@@ -907,8 +1202,14 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
     x0, x1 = max(0, xs_.min() - pad), min(W, xs_.max() + pad + 1)
     mc = m[y0:y1, x0:x1]
     lines = ndi.binary_closing(np.array(ln)[y0:y1, x0:x1] > 0, structure=np.ones((3, 3)), iterations=3)
+    if outline_mode:          # each closed outline is one slab region; interior linework is detail, not a boundary
+        lines[:] = False
     cells = mc & ~lines
-    cl, ck = ndi.label(cells)
+    if outline_mode:          # one cell per slab region found around its mark
+        cl = np.where(mc, regions[y0:y1, x0:x1], 0).astype(np.int32)
+        ck = int(cl.max())
+    else:
+        cl, ck = ndi.label(cells)
     csz = np.bincount(cl.ravel(), minlength=ck + 1)[1:] * px_m2 if ck else np.array([])
     big = np.zeros(ck + 1, bool)
     big[1:] = csz >= 2.0
@@ -933,6 +1234,13 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
     step_depth_tags(pg, all_tags, dflt)
     # only standalone hexagons that read as a slab thickness set a zone's thickness
     tags = [t for t in all_tags if not t.get("leader") and not t.get("step_depth")]
+    if outline_mode:
+        for mk in marks:
+            if "region" not in mk:
+                continue
+            inf = mk["info"]
+            tags.append({"x": mk["x"], "y": mk["y"], "t": mk["t"], "text": mk["text"],
+                         "kind": "rc" if inf.get("rc") else ("ext" if inf.get("paving") else "tagged"), "slab_mark": True})
     words = pg.get_text("words")
     cell_tags: dict[int, list] = {}
     for t in tags:
@@ -966,7 +1274,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
         elif ts:
             t = sorted(ts, key=lambda t: t["kind"] != "rc")[0]
             thk, tag = t["t"], " / ".join(sorted({x["text"] for x in ts}))
-            kind = {"rc": "rc", "min": "min"}.get(t["kind"], "tagged")
+            kind = {"rc": "rc", "min": "min", "ext": "ext"}.get(t["kind"], "tagged")
         else:
             thk, tag, kind = dflt, "", "default"
         include = True
@@ -976,6 +1284,8 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             if word in txt:
                 include, reason, kind = False, why, "excluded"
         if _DEBUG: print("cell", cid, round(float(areas[cid]),1), thk, kind, round(float(hatch_frac.get(cid,0)),3))
+        if kind == "ext":
+            reason = f"External / paving slab ({tag}) per the sheet legend"
         if hatch_frac.get(cid, 0) > 0.02 and kind in ("default", "min", "tagged"):
             include, reason, kind = False, "Cross-hatched (by others / existing)", "excluded"
         if kind == "min":
@@ -1022,7 +1332,17 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
         inc &= ~np.isin(full, excl_ids)
     # perimeter on a 1/2 grid: traced rings (outer + openings), smoothed
     half = inc[::2, ::2]
-    edge = sum(_ring_length(r) for r in _rings(half, min_px=8, tol=1.0)) * 2 * mpp / S
+    edge_parts = []
+    for ring, hole in _rings(half, min_px=8, tol=1.0, kinds=True):
+        a = np.asarray(ring, float)
+        x0, y0 = a[:, 1].min() * 2 / S, a[:, 0].min() * 2 / S
+        x1, y1 = a[:, 1].max() * 2 / S, a[:, 0].max() * 2 / S
+        edge_parts.append({"kind": "penetration" if hole else "outline",
+                           "length_m": round(_ring_length(ring) * 2 * mpp / S, 2),
+                           "size_m": [round((x1 - x0) * mpp, 2), round((y1 - y0) * mpp, 2)],
+                           "rect": [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)],
+                           "pts": [[round(x * 2 / S, 1), round(y * 2 / S, 1)] for y, x in ring]})
+    edge = sum(e["length_m"] for e in edge_parts)
 
     pb = (mb[0].start / S, mb[1].start / S, mb[0].stop / S, mb[1].stop / S)
     plan_box = fitz.Rect(pb[1] - 20, pb[0] - 20, pb[3] + 20, pb[2] + 20)
@@ -1036,8 +1356,10 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
                             words, mpp, dflt)
     cols = [c for c in column_tags(pg, drawings)
             if 0 <= int(c["y"] * S) < H and 0 <= int(c["x"] * S) < W]
+    if not cols:
+        cols = schedule_columns(pg, plan_box)
     res = SheetMeasure(ok=True, scale=n, default_thk=dflt, zones=merged, openings_m2=round(openings, 2),
-                       columns=cols, walls=wall_candidates(pg, drawings, mpp), edge_m=round(edge, 2),
+                       columns=cols, walls=wall_candidates(pg, drawings, mpp), edge_m=round(edge, 2), edge_parts=edge_parts,
                        concrete_colour=concrete, runs=runs, beams=beams, sheet_info=title_block(pg), uno=uno,
                        profiles=[{**t, "point": (t.get("leader") or {}).get("to") or [t["x"], t["y"]],
                                   "cue": "leader" if t.get("leader") else "step_depth"} for t in all_tags
@@ -1059,6 +1381,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "") -> Shee
             _geometry.runs = runs + beams
             _geometry.held = held_features(res)
             _geometry.observations = res.observations
+            _geometry.edge_parts = res.edge_parts
             _geometry(pg, full, merged, cols, n, overlay_path)
         except Exception as exc:  # overlay is a convenience only
             res.notes.append(f"overlay not drawn: {exc}")
@@ -1093,6 +1416,11 @@ def held_features(res) -> list[dict]:
                     "check": "Verify flight, landing and opening boundaries and their levels in the section before any "
                              "deduction; check overlaps with adjoining slab or profile. No area is deducted until signed off."})
     return out
+
+
+def _view_rect(r, M):
+    a, b = fitz.Point(r[0], r[1]) * M, fitz.Point(r[2], r[3]) * M
+    return [round(min(a.x, b.x), 1), round(min(a.y, b.y), 1), round(max(a.x, b.x), 1), round(max(a.y, b.y), 1)]
 
 
 def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
@@ -1219,7 +1547,10 @@ def _geometry(pg, full, zones, cols, scale, overlay_path, dpi=100):
                     "review": "Proposed; pending user review", "r": [gx - 10, gy - 10, gx + 10, gy + 10],
                     "view": "Main plan / callouts"})
     geo = {"width": pg.rect.width, "height": pg.rect.height, "scale": scale, "image": clean.name,
-           "zones": out, "columns": colmarks, "runs": runs, "held": held, "observations": obs}
+           "zones": out, "columns": colmarks, "runs": runs, "held": held, "observations": obs,
+           "edge_parts": [dict(e, rect=_view_rect(e["rect"], M),
+                               pts=[[round(q.x, 1), round(q.y, 1)] for q in (fitz.Point(x, y) * M for x, y in e.get("pts", []))])
+                          for e in getattr(_geometry, "edge_parts", [])]}
     base.with_suffix(".json").write_text(json.dumps(geo))
 
 

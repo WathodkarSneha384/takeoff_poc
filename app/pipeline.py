@@ -208,7 +208,8 @@ def _process_drawing(drawing_id: int) -> None:
                         _store_client_check(s, drawing, src, MarkupExtractor(rules).extract(src))
                     if drawing_applies(src):
                         floor = classify_floor(src.meta.get("title", ""))[0]
-                        old = _measured_sheet(s, drawing.project_id, floor)
+                        part = sheet_part(src.meta.get("title", ""))
+                        old = _measured_sheet(s, drawing.project_id, floor, part)
                         new_info = _sheet_info(src)
                         old_info = _sheet_info_of(s, old) if old else {}
                         if old and _is_newer_revision(new_info, old_info):
@@ -222,7 +223,7 @@ def _process_drawing(drawing_id: int) -> None:
                                                                " unchanged decisions carried forward, changed checks reopened",
                                                     "data": {"old": old_info, "new": new_info}})
                             _store(s, drawing, src, result)
-                            new_sh = _measured_sheet(s, drawing.project_id, floor)
+                            new_sh = _measured_sheet(s, drawing.project_id, floor, part)
                             if new_sh is not None:
                                 amend.compare_and_carry(s, drawing.project_id, base, new_sh, old_info, new_info)
                             continue
@@ -233,7 +234,7 @@ def _process_drawing(drawing_id: int) -> None:
                         else:
                             result = DrawingExtractor().extract(src)
                             _store(s, drawing, src, result)
-                            new_sh = _measured_sheet(s, drawing.project_id, floor)
+                            new_sh = _measured_sheet(s, drawing.project_id, floor, part)
                             if new_sh is not None:
                                 from app.review import amend
                                 amend.after_reread(s, drawing.project_id, drawing.id, floor, new_sh, new_info)
@@ -286,11 +287,25 @@ def _process_drawing(drawing_id: int) -> None:
             s.commit()
 
 
-def _measured_sheet(s: Session, project_id: int, floor: str):
+def sheet_part(title: str) -> str:
+    """Which part of a level a sheet shows: 'SHEET 2', 'PART B', 'BLOCK A AND B', 'ZONE 1' ('' = whole level).
+    Parts of one level are all measured; the same part twice is a duplicate / revision."""
+    import re as _re
+    m = _re.search(r"\b(SHEET|PART|ZONE|STAGE)\s*([A-Z0-9]{1,3})\b|\bBLOCKS?\s+([A-Z0-9](?:\s*(?:,|AND|&)\s*[A-Z0-9])*)\b",
+                   (title or "").upper())
+    if not m:
+        return ""
+    return f"{m.group(1)} {m.group(2)}" if m.group(1) else "BLOCK " + _re.sub(r"\s+", " ", m.group(3))
+
+
+def _measured_sheet(s: Session, project_id: int, floor: str, part: str | None = None):
     if floor == "Unassigned":
         return None
-    return s.exec(select(Sheet).where(Sheet.project_id == project_id, Sheet.floor == floor,
-                                      Sheet.extractor == "drawing", Sheet.review_status != "n/a")).first()
+    shs = s.exec(select(Sheet).where(Sheet.project_id == project_id, Sheet.floor == floor,
+                                     Sheet.extractor == "drawing", Sheet.review_status != "n/a")).all()
+    if part is not None:
+        shs = [x for x in shs if sheet_part(x.title) == part]
+    return shs[0] if shs else None
 
 
 def _sheet_info(src: SheetSource) -> dict:
