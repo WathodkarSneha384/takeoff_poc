@@ -187,3 +187,28 @@ def test_api_profiles_and_estimate(tmp_path, monkeypatch):
         c.patch(f"/api/projects/{pid}", json={"profile": "ces"})
         est2 = c.get(f"/api/projects/{pid}/estimate").json()
         assert est2["profile"]["name"] == "ces" and any(l["group"] == "Allowances" for l in est2["lines"])
+
+
+def test_typical_floor_sheet_counts_every_floor_it_covers():
+    """'LEVEL 06-10 OUTLINE PLAN' is one drawing for five floors: L7-L10 get the same lines as L6."""
+    pkg = {"project": {"id": 1}, "exceptions": [],
+           "levels": [{"floor": "L6", "order": 6, "also_covers": ["L7", "L8", "L9", "L10"]},
+                      {"floor": "L11", "order": 11}],
+           "elements": [
+               _el("T-SLAB-1", "slab", floor="L6", net_area_m2=600.0, thickness_mm=230,
+                   estimate={"zones": [{"area_m2": 600.0, "thickness_mm": 230, "kind": "default", "in_totals": True,
+                                        "workbook_row": "230 PT FP"}]}),
+               _el("T-COL-1", "column", floor="L6", designation="C1", evidence={}, estimate={"counted": True}),
+               _el("U-SLAB-1", "slab", floor="L11", net_area_m2=500.0, thickness_mm=250,
+                   estimate={"zones": [{"area_m2": 500.0, "thickness_mm": 250, "kind": "default", "in_totals": True,
+                                        "workbook_row": "250 PT FP"}]})]}
+    est = project_estimate(pkg, get_profile("ces"))
+    floors = list(dict.fromkeys(l["floor"] for l in est["lines"]))
+    assert floors == ["L6", "L7", "L8", "L9", "L10", "L11"]                        # building order kept
+    l9 = _line(est, "L9", "230 PT FP")
+    assert l9["qty"] == 600.0 and l9["typical_of"] == "L6" and l9["elements"] == ["T-SLAB-1"]
+    assert _line(est, "L10", "AB")["qty"] == 300.0                                 # allowances repeat too
+    tot = {(t["group"], t["item"], t["unit"]): t for t in est["totals"]}
+    assert tot[("Slab", "230 PT FP", "m2")]["qty"] == 3000.0                       # 5 floors x 600
+    assert tot[("Slab", "230 PT FP", "m2")]["levels"] == 5
+    assert tot[("Columns", "Column C1", "nos")]["qty"] == 5

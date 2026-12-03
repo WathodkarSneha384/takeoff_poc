@@ -174,7 +174,22 @@ def project_estimate(pkg: dict, profile) -> dict:
             ln["elements"] = list(src["elements"])
             ln["statuses"] = list(src["statuses"])
 
+    # a typical-floor sheet ('LEVEL 06-10') is one drawing for several floors: every line of its level
+    # is repeated for each floor it also covers, so the project totals count each floor once
     order = {lv["floor"]: lv.get("order", 0) for lv in pkg.get("levels", [])}
+    measured = {lv["floor"] for lv in pkg.get("levels", [])}
+    for lv in pkg.get("levels", []):
+        reps = [r for r in lv.get("also_covers") or [] if r not in measured]
+        if not reps:
+            continue
+        base = [dict(ln) for ln in L.d.values() if ln["floor"] == lv["floor"]]
+        for k, rep in enumerate(reps, 1):
+            order[rep] = lv.get("order", 0) + k / 100
+            for ln in base:
+                key = (rep, ln["group"], ln["item"], ln["unit"], ln["in_totals"], ln["reason"])
+                L.d[key] = {**ln, "floor": rep, "elements": list(ln["elements"]), "statuses": list(ln["statuses"]),
+                            "approvals": list(ln["approvals"]), "typical_of": lv["floor"],
+                            "basis": f"{ln['basis']} - same as {lv['floor']} (typical floor drawing)"}
     gorder = {"Slab": 0, "Openings": 1, "Edges": 2, "Columns": 3, "Beams": 4, "Profile": 5, "Allowances": 6,
               "Not in totals": 7, "Open items": 8}
     lines = []

@@ -372,6 +372,9 @@ def project_handover(s: Session, pid: int) -> dict:
             exceptions += exc
             lv = levels.setdefault(sh.floor, {"floor": sh.floor, "order": sh.floor_order, "sheets": []})
             lv["sheets"].append({"sheet_id": sh.id, "part": reg["part"], "page": reg["page"]})
+            for rep in filter(None, (getattr(sh, "repeat_levels", "") or "").split(",")):
+                if rep not in lv.setdefault("also_covers", []):   # typical-floor sheet: 'LEVEL 06-10' also covers L7-L10
+                    lv["also_covers"].append(rep)
         register.append(reg)
     floors_seen = {r["floor"] for r in register if r["floor"]}
     for f in sorted(floors_seen - set(levels)):
