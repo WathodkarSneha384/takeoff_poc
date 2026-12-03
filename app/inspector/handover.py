@@ -180,6 +180,33 @@ def _deductions(els, base, sh, z, eid, profile):
                         "human_approval": "not reviewed", "estimate": {"profile": profile, "deducted": True}})
 
 
+def _sections(els, exc, base, sh, geo, profile, numbers):
+    """Section callouts: an element each, linked to the drawing it names; a missing drawing is an exception."""
+    from app.extract.callouts import ref_keys
+    missing = {}
+    for o in geo.get("observations") or []:
+        sec = o.get("section")
+        if not sec:
+            continue
+        sid = next((numbers[k] for k in ref_keys(sec["sheet"]) if k in numbers), None)
+        els.append({**base, "element_id": f"S{sh.id}-SEC-{sec['mark']}-{sec['sheet']}", "parent_id": None,
+                    "category": "section_callout", "designation": f"{sec['mark']} / {sec['sheet']}",
+                    "description": f"Section {sec['mark']} shown on drawing {sec['sheet']}",
+                    "geometry": {"type": "box", "rect": o.get("r")}, "thickness_mm": None, "gross_area_m2": None,
+                    "deduction_area_m2": None, "net_area_m2": None, "length_m": None, "count": None, "volume_m3": None,
+                    "unit": None, "basis": None, "formula": None,
+                    "evidence": {"linked_sheet_id": sid, "preview": f"/api/sheets/{sid}/section?mark={sec['mark']}" if sid else None},
+                    "status": "verified" if sid else "held",
+                    "status_reason": "Referenced drawing is in this upload" if sid else f"Drawing {sec['sheet']} is not in this upload",
+                    "human_approval": "not reviewed", "estimate": {"profile": profile}})
+        if not sid:
+            missing.setdefault(sec["sheet"], []).append(sec["mark"])
+    for ref, marks in missing.items():
+        exc.append({**base, "kind": "referenced_drawing_missing", "element_id": None,
+                    "detail": f"Section{'s' if len(marks) > 1 else ''} {', '.join(sorted(set(marks)))} point to drawing {ref}, which is not in the upload",
+                    "resolution": f"Upload drawing {ref} so the section can be checked (fold / step / beam depth evidence)"})
+
+
 def _rest(els, exc, base, sh, geo, reading, profile, mpp, scale, uno):
     sched = {}
     for r in ((reading.get("dictionary") or {}).get("column_schedule") or []):
@@ -308,6 +335,7 @@ def project_handover(s: Session, pid: int) -> dict:
     p = s.get(Project, pid)
     profile = get_profile().name
     register, elements, exceptions, levels = [], [], [], {}
+    numbers = None
     sheets = s.exec(select(Sheet).where(Sheet.project_id == pid).order_by(Sheet.drawing_id, Sheet.page_index)).all()
     drawings = {d.id: d for d in s.exec(select(Drawing).where(Drawing.project_id == pid)).all()}
     for sh in sheets:
@@ -335,6 +363,11 @@ def project_handover(s: Session, pid: int) -> dict:
             reg["scale_check"] = ((geo.get("reading") or {}).get("calibration") or {}).get("status")
             items = s.exec(select(TakeoffItem).where(TakeoffItem.sheet_id == sh.id)).all()
             els, exc = _sheet_elements(pid, sh, d, geo, items, profile)
+            if numbers is None:
+                from app.api.routes import _sheet_numbers
+                numbers = _sheet_numbers(s, pid)
+            _sections(els, exc, {"project_id": pid, "drawing_id": d.id, "sheet_id": sh.id, "floor": sh.floor,
+                                 "page": sh.page_index + 1}, sh, geo, profile, numbers)
             elements += els
             exceptions += exc
             lv = levels.setdefault(sh.floor, {"floor": sh.floor, "order": sh.floor_order, "sheets": []})

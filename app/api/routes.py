@@ -1129,11 +1129,12 @@ def _sheet_numbers(s: Session, pid: int) -> dict[str, int]:
             try:
                 doc = fitz.open(d.stored_path)
                 sheets = {sh.page_index: sh.id for sh in s.exec(select(Sheet).where(Sheet.drawing_id == d.id)).all()}
+                from app.extract.callouts import number_keys
                 for i in range(doc.page_count):
                     num = title_block(doc[i]).get("drawing_number", "")
-                    mm = re.search(r"(\d{5})\s*$", num or "")
-                    if mm and i in sheets:
-                        m[mm.group(1)] = sheets[i]
+                    if i in sheets:
+                        for k in number_keys(num):      # 61201 / S0111, 0111 / S0304, 0304 ...
+                            m.setdefault(k, sheets[i])
             except Exception:  # noqa: BLE001 - links are a convenience
                 pass
             _SHEET_NUMBERS[d.id] = m
@@ -1155,10 +1156,11 @@ def _observations(s: Session, pid: int, floor: str, sheet_id: Optional[int] = No
         return []
     obs = _json.loads(g.read_text()).get("observations") or []
     if any(o.get("section") for o in obs):
+        from app.extract.callouts import ref_keys
         nums = _sheet_numbers(s, pid)
         for o in obs:
             if o.get("section"):
-                o["section"]["sheet_id"] = nums.get(o["section"]["sheet"])
+                o["section"]["sheet_id"] = next((nums[k] for k in ref_keys(o["section"]["sheet"]) if k in nums), None)
     return obs
 
 

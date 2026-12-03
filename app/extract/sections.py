@@ -13,6 +13,7 @@ import pymupdf as fitz
 from scipy import ndimage as ndi
 
 MARK = re.compile(r"[A-Z]{1,3}\.\d{1,2}")
+STOP = {"FOR", "AND", "THE", "TO", "OF", "SEE", "REF", "TYP", "AT", "ON", "IN", "BY", "A", "AS", "OR", "NTS", "S"}
 Z = 0.5  # analysis scale (px per pt)
 
 
@@ -28,6 +29,24 @@ def section_boxes(pdf_path: str, page_index: int) -> dict:
         if MARK.fullmatch(w[4]):
             r = fitz.Rect(w[:4]) * M
             titles.setdefault(w[4], r)
+    # 'SECTION 3' / 'SECTION' beside a bubbled '2' (AE, Woolacotts): the mark right of the word SECTION / DETAIL
+    for w in words:
+        if w[4].upper().strip(":") not in ("SECTION", "DETAIL"):
+            continue
+        cy = (w[1] + w[3]) / 2
+        cands = []
+        for v in words:
+            if v is w or not (0 <= v[0] - w[2] <= 130) or abs((v[1] + v[3]) / 2 - cy) > 22:
+                continue
+            if not re.fullmatch(r"[A-Z]{1,3}\.?\d{0,2}|\d{1,2}[A-Z]?", v[4]) or v[4] in STOP:
+                continue
+            # skip a scale note ('1 : 50', '1:20') written under / beside the title
+            if any(u is not v and 0 <= u[0] - v[2] <= 12 and abs(u[1] - v[1]) < 3 and re.fullmatch(r":?\d{2,3}", u[4]) for u in words):
+                continue
+            cands.append(v)
+        if cands:
+            v = min(cands, key=lambda v: (v[0] - w[2]) + 3 * abs((v[1] + v[3]) / 2 - cy))
+            titles.setdefault(v[4], fitz.Rect(min(w[0], v[0]), min(w[1], v[1]), max(w[2], v[2]), max(w[3], v[3])) * M)
     if not titles:
         return {}
     pix = pg.get_pixmap(matrix=fitz.Matrix(Z, Z), colorspace=fitz.csGRAY)

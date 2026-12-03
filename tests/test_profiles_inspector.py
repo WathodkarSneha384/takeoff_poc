@@ -131,3 +131,26 @@ def test_scale_checked_against_dimension_strings():
 def test_column_schedule_marks_and_ranges():
     from app.extract.dictionary import schedule_mark_set
     assert schedule_mark_set([{"mark": "CC1-CC7"}, {"mark": "BL1"}]) == {f"CC{i}" for i in range(1, 8)} | {"BL1"}
+
+
+def test_section_callouts_any_style_and_linking(tmp_path):
+    """Bubble callouts in three engineers' styles are read; dimensions under circles are not; drawing
+    numbers in different numbering schemes link to the callout's short reference."""
+    from app.extract.callouts import number_keys, ref_keys, section_callouts
+    doc = fitz.open(); pg = doc.new_page(width=1190, height=842)
+    sh = pg.new_shape()
+    for i, (mark, ref) in enumerate([("3", "S03.04"), ("2", "0111"), ("GR.3", "61201")]):
+        cx, cy = 200 + i * 200, 300
+        sh.draw_circle((cx, cy), 16); sh.finish(color=(0, 0, 0), width=0.5)
+        sh.draw_line((cx - 16, cy), (cx + 16, cy)); sh.finish(color=(0, 0, 0), width=0.5)
+        pg.insert_text((cx - 3 * len(mark), cy - 4), mark, fontsize=8)
+        pg.insert_text((cx - 3 * len(ref), cy + 10), ref, fontsize=7)
+    sh.draw_circle((800, 300), 16); sh.finish(color=(0, 0, 0), width=0.5)      # a circle over a dimension
+    sh.commit()
+    pg.insert_text((790, 296), "AW3", fontsize=8); pg.insert_text((790, 310), "2400", fontsize=7)
+    got = {(c["mark"], c["sheet"]) for c in section_callouts(pg, pg.get_drawings())}
+    assert got == {("3", "S03.04"), ("2", "0111"), ("GR.3", "61201")}
+    assert set(ref_keys("0111")) & number_keys("PEPS-WCE-B00R-GF-DR-S-0111")
+    assert set(ref_keys("S03.04")) & number_keys("S03.04")
+    assert set(ref_keys("61201")) & number_keys("TTW-00-DR-ST-61201")
+    assert not set(ref_keys("0111")) & number_keys("PEPS-WCE-B00R-GF-DR-S-0101")

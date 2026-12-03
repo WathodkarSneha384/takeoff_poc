@@ -79,6 +79,20 @@ def build(pg, drawings, *, tags, cols, stairs, uno, plan_box, words=None) -> lis
                         section={"mark": w[4], "sheet": s[4]}))
         used_words.update({id(w), id(s)})
 
+    # --- section callouts in the other common forms (bubble 'mark over sheet', 'mark/sheet')
+    from app.extract.callouts import section_callouts
+    for co in section_callouts(pg, drawings, words):
+        if any(x in used_words for x in co["words"]):
+            continue
+        lab = f"{co['mark']} / {co['sheet']}"
+        out.append(_rec("sec", lab, "Section reference", "CAT-DETAIL", "Section callout",
+                        f"Section {co['mark']} on drawing {co['sheet']}. The bubble and arrow locate the section view; they are not a fold or a measured run.",
+                        "Section bubble (mark over the referenced drawing number)" if co["form"] == "bubble"
+                        else "Section reference written as mark/drawing", "Reference", "Observed",
+                        f"Drawing {co['sheet']}, section {co['mark']}", _rect(co["x"], co["y"], max(14, co["r"])),
+                        view_of(co["x"], co["y"]), section={"mark": co["mark"], "sheet": co["sheet"]}))
+        used_words.update(co["words"])
+
     # --- thickness tags (hexagons) incl. leader / step-depth cues
     for t in tags:
         x, y = t["x"], t["y"]

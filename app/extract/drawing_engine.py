@@ -463,6 +463,20 @@ def title_block(pg) -> dict:
     nums = [(m.group(0), x[3]) for x in lines
             for m in [re.search(r"\b[A-Z0-9]{2,}(?:-[A-Z0-9]{1,}){3,}\b", x[0])] if m]
     number = max(nums, key=lambda c: c[1])[0] if nums else ""
+    if not number:      # 'DWG Number' / 'Drawing No' label with the value beside or under it (AE: 'S03.04')
+        for t, bb, dr, _ in lines:
+            if not re.match(r"(?i)^(?:dwg|drg|drawing)\.?\s*(?:number|no\.?)\s*:?", t):
+                continue
+            rest = re.sub(r"(?i)^(?:dwg|drg|drawing)\.?\s*(?:number|no\.?)\s*:?\s*", "", t)
+            if re.fullmatch(r"[A-Z]{0,4}[-.]?\d[\w.\-]{2,}", rest):
+                number = rest
+                break
+            cands = [(abs(w[1] - bb[3]) + abs(w[0] - bb[0]) * 0.2, w[4]) for w in words
+                     if re.fullmatch(r"[A-Z]{0,4}[-.]?\d[\w.\-]{2,}", w[4]) and -12 < w[1] - bb[1] < 45
+                     and bb[0] - 20 < w[0] < bb[2] + 160]
+            if cands:
+                number = min(cands)[1]
+                break
     rev = ""
     for t, bb, dr, _ in lines:
         if not re.fullmatch(r"(?i)rev(ision)?\.?", t):

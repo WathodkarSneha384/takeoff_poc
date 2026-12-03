@@ -57,6 +57,11 @@ does not change. Every element in the handover carries both the physical reading
   elements; the estimate zones (and their review IDs) are unchanged.
 * **Column schedules** read row by row (mark first or type first, ranges CC1-CC7 expanded); plan marks that the
   schedule names are counted; a schedule with no marks on the plan is an exception, never a guessed count.
+* **Section callouts** (`app/extract/callouts.py`): a mark plus a drawing reference in any common form -
+  two-part bubble ('GR.3'/'61201' TTW, '3'/'S03.04' AE, '2'/'0111' Woolacotts; the circle is checked
+  geometrically, however it is drawn) or 'mark/drawing'. Linked by normalised drawing number (title block,
+  incl. 'DWG Number' labels); the view is found on the target sheet by its title ('SECTION GR.3',
+  'SECTION 3', 'SECTION' + bubbled mark) and previewed. A reference to a drawing not uploaded is an exception.
 * **Unallocated regions**: enclosed areas next to a slab with no slab mark are reported, not counted.
 
 ## Known limits (next steps)
