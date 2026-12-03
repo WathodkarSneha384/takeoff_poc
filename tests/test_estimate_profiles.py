@@ -212,3 +212,26 @@ def test_typical_floor_sheet_counts_every_floor_it_covers():
     assert tot[("Slab", "230 PT FP", "m2")]["qty"] == 3000.0                       # 5 floors x 600
     assert tot[("Slab", "230 PT FP", "m2")]["levels"] == 5
     assert tot[("Columns", "Column C1", "nos")]["qty"] == 5
+
+
+def test_delete_tender_needs_its_name_and_removes_everything(tmp_path, monkeypatch):
+    pytest.importorskip("pymupdf")
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from tests.test_drawing_engine import _plan
+    monkeypatch.setenv("TAKEOFF_MEASURE_FROM", "drawing")
+    pdf = _plan(tmp_path / "L2_outline.pdf")
+    with TestClient(app) as c:
+        keep = c.post("/api/projects", json={"name": "Keep me"}).json()["id"]
+        pid = c.post("/api/projects", json={"name": "Old tender"}).json()["id"]
+        c.post(f"/api/projects/{pid}/drawings", files=[("files", ("L2_outline.pdf", open(pdf, "rb"), "application/pdf"))])
+        stored = [d["stored_path"] for d in c.get(f"/api/projects/{pid}").json()["drawings"]]
+        assert stored and all(Path(f).exists() for f in stored)
+        assert c.delete(f"/api/projects/{pid}").status_code == 400                       # no name, no delete
+        assert c.delete(f"/api/projects/{pid}?confirm=Wrong").status_code == 400
+        r = c.delete(f"/api/projects/{pid}?confirm=Old tender")
+        assert r.status_code == 200 and r.json()["rows"]["Drawing"] == 1 and r.json()["files_removed"] >= 1
+        assert not any(Path(f).exists() for f in stored)                                  # files gone too
+        assert c.get(f"/api/projects/{pid}").status_code == 404
+        assert c.get(f"/api/projects/{keep}").status_code == 200                           # other tenders untouched

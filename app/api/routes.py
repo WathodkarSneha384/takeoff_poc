@@ -130,6 +130,49 @@ def reading_progress(pid: int, s: Session = DB) -> dict:
     return {str(k): v for k, v in progress.get(ids).items()}
 
 
+@router.delete("/projects/{pid}")
+def delete_project(pid: int, confirm: str = "", s: Session = DB) -> dict:
+    """Delete a tender for good: its drawings (and their files), everything read from them, review
+    decisions and history. `confirm` must repeat the tender's name - a guard against a wrong id.
+    A tender whose drawings are still being read must be stopped first."""
+    from app.models import ClientCheck as _CC, GlossaryTerm, ReviewEvent, Snapshot, SymbolReview
+    p = _get(s, Project, pid)
+    if confirm.strip() != (p.name or "").strip():
+        raise HTTPException(400, "To delete a tender, confirm with its exact name")
+    drawings = s.exec(select(Drawing).where(Drawing.project_id == pid)).all()
+    if any(d.status in ("processing", "cancelling") for d in drawings):
+        raise HTTPException(409, "A drawing of this tender is still being read - stop it first (Cancel in step 2)")
+    root = Path(settings.data_dir).resolve()
+    files: set[Path] = set()
+    for sh in s.exec(select(Sheet).where(Sheet.project_id == pid)).all():
+        if sh.render_path:
+            rp = Path(sh.render_path)
+            stem = rp.stem.replace("_measured", "")
+            files |= {rp, rp.with_suffix(".json"), rp.with_name(stem + ".png"), rp.with_name(stem + "_clean.png"),
+                      rp.with_name(stem + "_measured.png"), rp.with_name(stem + ".json")}
+    for d in drawings:
+        if d.stored_path:
+            files.add(Path(d.stored_path))
+    counts = {}
+    for model in (TakeoffItem, Sheet, _CC, SymbolReview, Snapshot, ReviewEvent, GlossaryTerm, Drawing):
+        rows = s.exec(select(model).where(model.project_id == pid)).all()
+        counts[model.__name__] = len(rows)
+        for r in rows:
+            s.delete(r)
+    s.delete(p)
+    s.commit()
+    removed = 0
+    for f in files:
+        try:
+            f = f.resolve()
+            if root in f.parents and f.is_file():      # only the app's own data folder
+                f.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return {"deleted": pid, "name": p.name, "rows": counts, "files_removed": removed}
+
+
 @router.delete("/drawings/{did}")
 def delete_drawing(did: int, s: Session = DB) -> dict:
     """Remove a wrongly uploaded drawing and everything read from it. A drawing still being

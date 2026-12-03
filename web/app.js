@@ -2341,3 +2341,15 @@ function drawInspector() {
     ex.map((x) => `<tr><td>${esc(x.floor || "")}</td><td class="n">${x.page ?? ""}</td><td class="small">${esc((x.kind || "").replace(/_/g, " "))}</td><td>${esc(x.detail || "")}</td><td class="small">${esc(x.resolution || "")}</td></tr>`).join("")
     : `<tr><td>None.</td></tr>`;
 }
+
+// ---------------------------------------------------------------- delete a tender (asks for its name)
+$("#del-tender").addEventListener("click", async () => {
+  const p = S.project;
+  const typed = prompt(`Delete the tender "${p.name}" for good?\n\nIts drawings, everything read from them, review decisions and history are removed. This cannot be undone.\n\nType the tender name to confirm:`);
+  if (typed === null) return;
+  if (typed.trim() !== (p.name || "").trim()) { toast("Name did not match - nothing deleted", true); return; }
+  try {
+    await api(`/projects/${p.id}?confirm=${encodeURIComponent(typed.trim())}`, { method: "DELETE" });
+    toast(`Deleted "${p.name}"`); S.project = null; location.hash = ""; goHome();
+  } catch (e) { toast(e.message || "Could not delete", true); }
+});

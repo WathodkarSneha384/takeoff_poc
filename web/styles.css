@@ -452,3 +452,4 @@ button.refbtn:hover { border-color: #e07b06; background: #fffaf2; }
 .insp-filters input { min-width: 240px; }
 #insp-table td .why, #est-table td .why { font-size: 11px; color: #6b7280; margin-top: 2px; }
 .prof-desc { display: block; font-weight: normal; margin-top: 4px; }
+button.link.danger { background: none; border: 0; color: var(--bad); text-decoration: underline; padding: 0 4px; margin-left: auto; }
