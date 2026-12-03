@@ -17,8 +17,22 @@ STOP = {"FOR", "AND", "THE", "TO", "OF", "SEE", "REF", "TYP", "AT", "ON", "IN", 
 Z = 0.5  # analysis scale (px per pt)
 
 
-@lru_cache(maxsize=64)
 def section_boxes(pdf_path: str, page_index: int) -> dict:
+    return section_analysis(pdf_path, page_index)[0]
+
+
+def section_quality(pdf_path: str, page_index: int, mark: str) -> str:
+    """'clear' (the view was found round its title), 'weak' (only the title / a default window) or 'missing'."""
+    q = section_analysis(pdf_path, page_index)[1]
+    return q.get(mark, "missing")
+
+
+def section_title(pdf_path: str, page_index: int, mark: str):
+    return section_analysis(pdf_path, page_index)[2].get(mark)
+
+
+@lru_cache(maxsize=64)
+def section_analysis(pdf_path: str, page_index: int) -> tuple:
     """{mark: (x0, y0, x1, y1)} in displayed page points, for every section title on the page."""
     doc = fitz.open(pdf_path)
     pg = doc[page_index]
@@ -48,7 +62,7 @@ def section_boxes(pdf_path: str, page_index: int) -> dict:
             v = min(cands, key=lambda v: (v[0] - w[2]) + 3 * abs((v[1] + v[3]) / 2 - cy))
             titles.setdefault(v[4], fitz.Rect(min(w[0], v[0]), min(w[1], v[1]), max(w[2], v[2]), max(w[3], v[3])) * M)
     if not titles:
-        return {}
+        return {}, {}, {}
     pix = pg.get_pixmap(matrix=fitz.Matrix(Z, Z), colorspace=fitz.csGRAY)
     a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
     ink = a < 235
@@ -78,12 +92,18 @@ def section_boxes(pdf_path: str, page_index: int) -> dict:
         o = boxes.get(k)
         boxes[k] = b if o is None else (min(o[0], b[0]), min(o[1], b[1]), max(o[2], b[2]), max(o[3], b[3]))
     out = {}
+    quality = {}
+    for k, r in titles.items():
+        b = boxes.get(k)
+        tw, th = r.width, r.height
+        # clear: drawn content was grouped to the title and it is much larger than the title itself
+        quality[k] = "clear" if b and ((b[2] - b[0]) / Z) * ((b[3] - b[1]) / Z) > 6 * max(1.0, tw * th) else "weak"
     for k, r in titles.items():
         b = boxes.get(k)
         x0, y0, x1, y1 = (v / Z for v in b) if b else (r.x0 - 250, r.y0 - 300, r.x1 + 250, r.y1)
         out[k] = (max(0, min(x0, r.x0) - 12), max(0, min(y0, r.y0) - 12),
                   min(pg.rect.width, max(x1, r.x1) + 12), min(pg.rect.height, max(y1, r.y1) + 12))
-    return out
+    return out, quality, {k: tuple(r) for k, r in titles.items()}
 
 
 def section_png(pdf_path: str, page_index: int, mark: str, max_px: int = 900) -> tuple[bytes, tuple] | None:

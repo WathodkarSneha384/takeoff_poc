@@ -154,3 +154,40 @@ def test_section_callouts_any_style_and_linking(tmp_path):
     assert set(ref_keys("S03.04")) & number_keys("S03.04")
     assert set(ref_keys("61201")) & number_keys("TTW-00-DR-ST-61201")
     assert not set(ref_keys("0111")) & number_keys("PEPS-WCE-B00R-GF-DR-S-0101")
+
+
+def test_ai_section_help_is_checked_against_the_drawing_text(tmp_path, monkeypatch):
+    """The AI only locates; its answer is used only when the drawing's own text confirms it."""
+    import json as _j
+    from app.extract import sections as SEC
+    from app.extract.vision_extractor import VisionExtractor
+    from app.review import ai_sections as AI
+    monkeypatch.setattr(AI.settings, "data_dir", tmp_path)
+    # a section sheet: one view titled SECTION 5 (title at ~ (300, 400)), drawn too faint to group
+    doc = fitz.open(); pg = doc.new_page(width=1190, height=842)
+    pg.insert_text((260, 405), "SECTION", fontsize=12); pg.insert_text((330, 405), "5", fontsize=10)
+    pg.insert_text((800, 700), "S03.05", fontsize=8)
+    sp = tmp_path / "sec.pdf"; doc.save(str(sp))
+    SEC.section_analysis.cache_clear()
+    assert SEC.section_quality(str(sp), 0, "5") != "clear"
+    W, H = 1190, 842
+    good = {"found": True, "box": [200 / W, 150 / H, 520 / W, 420 / H], "confidence": "high", "reason": "view above title"}
+    monkeypatch.setattr(VisionExtractor, "_call", lambda self, prompt, img: _j.dumps(good))
+    r = AI.locate_view(str(sp), 0, "5")
+    assert r["status"] == "accepted" and r["box"][0] < 300 < r["box"][2]
+    bad = {"found": True, "box": [700 / W, 500 / H, 1000 / W, 800 / H]}             # nowhere near the printed title
+    monkeypatch.setattr(VisionExtractor, "_call", lambda self, prompt, img: _j.dumps(bad))
+    (tmp_path / "ai_sections").mkdir(exist_ok=True)
+    for f in (tmp_path / "ai_sections").glob("*"):
+        f.unlink()
+    assert AI.locate_view(str(sp), 0, "5")["status"] == "rejected"
+    # a plan: callout '3' over 'S03.04' printed at (500, 300); the AI also claims one that is not printed
+    doc = fitz.open(); pg = doc.new_page(width=1190, height=842)
+    pg.insert_text((497, 296), "3", fontsize=8); pg.insert_text((485, 310), "S03.04", fontsize=7)
+    pp = tmp_path / "plan.pdf"; doc.save(str(pp))
+    ans = {"callouts": [{"mark": "3", "drawing": "S03.04", "x": 500 / W, "y": 302 / H},
+                        {"mark": "7", "drawing": "S09.01", "x": 900 / W, "y": 600 / H}]}
+    monkeypatch.setattr(VisionExtractor, "_call", lambda self, prompt, img: _j.dumps(ans))
+    out = AI.scan_callouts(str(pp), 0)
+    assert [(c["mark"], c["sheet"]) for c in out["callouts"]] == [("3", "S03.04")]
+    assert [(c["mark"], c["sheet"]) for c in out["rejected"]] == [("7", "S09.01")]

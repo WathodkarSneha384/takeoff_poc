@@ -44,14 +44,25 @@ def level_rules(s: Session, pid: int, level: dict) -> list[dict]:
     col_pending = cols.get("reported") is not None and cols.get("reported") != cols.get("visible") and cols.get("decision") in (None, "pending")
     edge = sum(i.length_m for i in items if i.category == "edge_reo")
     beams = [i for i in items if i.category == "beam"]
-    min_d = int(rules.get("safety_mesh", {}).get("min_beam_depth_mm", 350))
+    sm_cfg = rules.get("safety_mesh", {})
+    min_w = int(sm_cfg.get("min_beam_width_mm", 350))
+    strip = float(sm_cfg.get("typical_strip_m", 0.9))
+
+    def dims(size: str) -> tuple[int | None, int | None]:
+        """(width, depth) mm from '2400W x 650D', '450 X 900', '450x1800 PT BM'."""
+        s_ = (size or "").upper()
+        w = re.search(r"(\d+)\s*W", s_)
+        d = re.search(r"(\d+)\s*D", s_)
+        if w or d:
+            return (int(w.group(1)) if w else None, int(d.group(1)) if d else None)
+        m = re.search(r"(\d{3,4})\s*[X×]\s*(\d{3,4})", s_)
+        return (int(m.group(1)), int(m.group(2))) if m else (None, None)
 
     def depth(size: str) -> int | None:
-        m = re.search(r"(\d+)\s*D", size or "")
-        return int(m.group(1)) if m else None
+        return dims(size)[1]
 
-    eligible = [b for b in beams if (depth(b.size) or 0) >= min_d]
-    unknown_depth = [b for b in beams if depth(b.size) is None]
+    eligible = [b for b in beams if (dims(b.size)[0] or 0) >= min_w]
+    unknown_depth = [b for b in beams if dims(b.size)[0] is None]
     ext_area = sum(i.area_m2 for i in items if i.category.endswith("_ext"))
     out = []
 
@@ -64,6 +75,9 @@ def level_rules(s: Session, pid: int, level: dict) -> list[dict]:
     # Edge Reo
     e = base("edge_reo")
     e["inputs"] = {"edge length (m)": r2(edge)}
+    er = rules.get("edge_reo", {}).get("typical_rate")
+    if edge and er:
+        e["weight"] = {"rate": er, "rate_unit": "kg/m", "kg": r2(edge * er), "source": "CES typical (Q250612)"}
     edge_open = any(i.category == "edge_reo" and i.status == "pending" and i.confidence < 0.7 for i in items)
     if edge and edge_open:
         e["status"], e["scenarios"] = "scenario", [{"label": "measured estimate", "rate": None, "value": r2(edge)}]
@@ -92,37 +106,43 @@ def level_rules(s: Session, pid: int, level: dict) -> list[dict]:
     for key in ("ps", "sir"):
         x = base(key)
         x["inputs"] = {"reviewed columns (nos)": reviewed_cols}
+        typ = rules.get(key, {}).get("typical_rate")
+        if typ and reviewed_cols:
+            x["scenarios"] = [{"label": f"CES typical {typ} {x['rate_unit']} (Q250612)", "rate": typ, "value": r2(reviewed_cols * typ)}]
         if col_pending:
             x["reason"] = "Column exception still pending - reconcile the count first."
         elif not (x["choice"] and x["choice"].get("rate") is not None):
-            x["reason"] = "Rate per column must come from this rule's design runs - not entered yet."
+            x["status"] = "scenario" if x["scenarios"] else "unresolved"
+            x["reason"] = "Rate per column comes from this job's design runs - the CES typical rate is shown until it is entered."
         else:
             x["status"], x["approved"] = "resolved", r2(reviewed_cols * float(x["choice"]["rate"]))
             x["reason"] = f"Rate {x['choice']['rate']} {x['rate_unit']} from design runs, by {x['choice'].get('by', '')}."
         out.append(x)
     # Safety mesh
     x = base("safety_mesh")
-    x["inputs"] = {f"beams >= {min_d} mm deep": len(eligible), "beams with unknown depth": len(unknown_depth)}
-
-    def width_m(size: str) -> float | None:
-        m = re.search(r"(\d+)\s*W", size or "")
-        return int(m.group(1)) / 1000 if m else None
-    x["beams"] = [{"id": b.id, "size": b.size, "depth_mm": depth(b.size), "width_m": width_m(b.size), "length_m": r2(b.length_m),
-                   "eligible": (depth(b.size) or 0) >= min_d,
-                   "plan_m2": r2(b.length_m * width_m(b.size)) if width_m(b.size) and b.length_m else None} for b in beams]
-    known = [bb for bb in x["beams"] if bb["eligible"] and bb["plan_m2"]]
-    if eligible:
-        x["scenarios"] = [{"label": "beam plan area (length x width) of the eligible beams with both known", "rate": None,
-                           "value": r2(sum(bb["plan_m2"] for bb in known))}]
+    x["inputs"] = {f"beams >= {min_w} mm wide": len(eligible), "beams with unknown size": len(unknown_depth)}
+    x["beams"] = [{"id": b.id, "size": b.size, "width_mm": dims(b.size)[0], "depth_mm": dims(b.size)[1],
+                   "length_m": r2(b.length_m) if b.length_m else None,
+                   "eligible": (dims(b.size)[0] or 0) >= min_w,
+                   "strip_m": strip if (dims(b.size)[0] or 0) >= min_w else None,
+                   "mesh_m2": r2(b.length_m * strip) if (dims(b.size)[0] or 0) >= min_w and b.length_m else None} for b in beams]
+    known = [bb for bb in x["beams"] if bb["eligible"] and bb["mesh_m2"] is not None]
+    if known:
+        x["scenarios"] = [{"label": f"sum(length x {strip} m strip) over the eligible beams with a measured length",
+                           "rate": strip, "value": r2(sum(bb["mesh_m2"] for bb in known))}]
+    if any(bb["eligible"] and bb["length_m"] is None for bb in x["beams"]):
+        x["missing_lengths"] = [bb["size"] for bb in x["beams"] if bb["eligible"] and bb["length_m"] is None]
     if unknown_depth:
-        x["reason"] = "Some beam depths are unknown - confirm the beam sections first."
+        x["reason"] = "Some beam sizes are unknown - confirm the beam sections first."
     elif not eligible:
-        x["status"], x["approved"], x["reason"] = "resolved", 0.0, f"No beams {min_d} mm or deeper on this level."
+        x["status"], x["approved"], x["reason"] = "resolved", 0.0, f"No beams {min_w} mm or wider on this level."
     elif x["choice"] and x["choice"].get("coverage") is not None:
         x["status"], x["approved"] = "resolved", r2(float(x["choice"]["coverage"]))
         x["reason"] = f"Coverage from issued details, entered by {x['choice'].get('by', '')}."
     else:
-        x["reason"] = "Mesh coverage over the eligible beams needs the issued details."
+        x["status"] = "scenario" if known else "unresolved"
+        x["reason"] = (f"Strip width per beam is the estimator's call (0.6-1.8 m seen in CES workbooks); {strip} m shown - "
+                       "enter the coverage to approve.")
     out.append(x)
     # External mesh
     x = base("external_mesh")

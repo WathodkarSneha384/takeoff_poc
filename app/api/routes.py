@@ -912,13 +912,37 @@ def sheet_section(sid: int, mark: str, s: Session = DB):
     d = s.get(Drawing, sh.drawing_id)
     if not d or not Path(d.stored_path).exists():
         raise HTTPException(404, "Drawing file not found")
+    from app.extract.sections import section_quality
+    mk = mark.strip().upper()
+    source = "geometry"
     try:
-        got = section_png(d.stored_path, sh.page_index, mark.strip().upper())
+        q = section_quality(d.stored_path, sh.page_index, mk)
+        got = section_png(d.stored_path, sh.page_index, mk)
+        if q != "clear":
+            # the drawing intelligence could not clearly place this view: ask the AI (when allowed), and use
+            # its box only when it contains the view's printed title
+            from app.review.ai_sections import ai_allowed, locate_view
+            if ai_allowed(s, sh.project_id):
+                r = locate_view(d.stored_path, sh.page_index, mk)
+                if r.get("status") == "accepted":
+                    got = _crop_box(d.stored_path, sh.page_index, r["box"])
+                    source = "ai-assisted"
+            if source == "geometry":
+                source = "geometry-weak"
     except Exception as e:  # noqa: BLE001
         raise HTTPException(500, f"Could not read the section sheet: {e}")
     if not got:
         raise HTTPException(404, f"Section {mark} not found on this sheet")
-    return Response(got[0], media_type="image/png", headers={"Cache-Control": "max-age=86400"})
+    return Response(got[0], media_type="image/png",
+                    headers={"Cache-Control": "max-age=3600", "X-Section-Source": source})
+
+
+def _crop_box(pdf_path: str, page: int, box, max_px: int = 900):
+    import pymupdf as fitz
+    pg = fitz.open(pdf_path)[page]
+    clip = fitz.Rect(box)
+    k = max(0.5, min(3.0, max_px / max(clip.width, clip.height)))
+    return pg.get_pixmap(matrix=fitz.Matrix(k, k), clip=clip).tobytes("png"), tuple(box)
 
 
 def _nearby_text(s: Session, sh: Sheet, x: float, y: float, r: float = 60) -> str:
@@ -1155,13 +1179,67 @@ def _observations(s: Session, pid: int, floor: str, sheet_id: Optional[int] = No
     if not g.exists():
         return []
     obs = _json.loads(g.read_text()).get("observations") or []
+    # callouts the AI found and the drawing text confirmed (on request, AI-allowed tenders only)
+    d_ = s.get(Drawing, sh.drawing_id)
+    if d_ is not None:
+        from app.review.ai_sections import _load
+        for i, c in enumerate((_load(d_.stored_path, sh.page_index, "callouts") or {}).get("callouts", []), start=1):
+            if any(o.get("section") and o["section"]["mark"] == c["mark"] and o["section"]["sheet"] == c["sheet"]
+                   and abs((o["r"][0] + o["r"][2]) / 2 - c["x"]) < 30 for o in obs):
+                continue
+            obs.append({"id": f"AISEC-{i:02d}", "label": f"{c['mark']} / {c['sheet']}", "category": "Section reference",
+                        "parent": "CAT-DETAIL", "subtype": "Section callout (AI-assisted)",
+                        "meaning": f"Section {c['mark']} on drawing {c['sheet']} - found by AI and confirmed by the drawing text at that spot.",
+                        "basis": "AI-assisted; mark and drawing number printed at the location", "role": "Reference",
+                        "status": "AI-assisted", "reference": f"Drawing {c['sheet']}, section {c['mark']}",
+                        "r": _view_pt(d_.stored_path, sh.page_index, c["x"], c["y"], 16), "view": "Main plan / callouts", "review": "Needs review",
+                        "correlation": "", "section": {"mark": c["mark"], "sheet": c["sheet"]}})
     if any(o.get("section") for o in obs):
         from app.extract.callouts import ref_keys
+        from app.extract.sections import section_quality
         nums = _sheet_numbers(s, pid)
         for o in obs:
             if o.get("section"):
-                o["section"]["sheet_id"] = next((nums[k] for k in ref_keys(o["section"]["sheet"]) if k in nums), None)
+                sid_ = next((nums[k] for k in ref_keys(o["section"]["sheet"]) if k in nums), None)
+                o["section"]["sheet_id"] = sid_
+                if sid_:
+                    tsh = s.get(Sheet, sid_)
+                    td = s.get(Drawing, tsh.drawing_id) if tsh else None
+                    try:
+                        o["section"]["located"] = section_quality(td.stored_path, tsh.page_index, o["section"]["mark"]) if td else None
+                    except Exception:  # noqa: BLE001
+                        o["section"]["located"] = None
     return obs
+
+
+def _view_pt(pdf_path: str, page: int, x: float, y: float, r: float) -> list:
+    """A page-point box in the measured view's coordinates (the plan image is the page rotated to view)."""
+    import pymupdf as fitz
+    try:
+        p = fitz.Point(x, y) * fitz.open(pdf_path)[page].rotation_matrix
+        return [round(p.x - r, 1), round(p.y - r, 1), round(p.x + r, 1), round(p.y + r, 1)]
+    except Exception:  # noqa: BLE001
+        return [x - r, y - r, x + r, y + r]
+
+
+@router.post("/projects/{pid}/levels/{floor}/ai-sections")
+def ai_find_sections(pid: int, floor: str, sheet: Optional[int] = None, s: Session = DB) -> dict:
+    """Ask the AI to list the section callouts on a plan the drawing intelligence found none on. Each is kept
+    only when its mark and drawing number are printed at that spot. AI-allowed tenders only."""
+    from app.review.ai_sections import ai_allowed, scan_callouts
+    if not ai_allowed(s, pid):
+        raise HTTPException(403, "AI is not allowed / configured for this tender - allow it in the Held zones tab first")
+    shs = [x for x in s.exec(select(Sheet).where(Sheet.project_id == pid, Sheet.floor == floor, Sheet.extractor == "drawing",
+                                                 Sheet.review_status != "n/a")).all() if x.render_path]
+    sh = next((x for x in shs if x.id == sheet), shs[0] if shs else None)
+    if sh is None:
+        raise HTTPException(404, "No measured plan for this level")
+    d = s.get(Drawing, sh.drawing_id)
+    out = scan_callouts(d.stored_path, sh.page_index)
+    s.add(ReviewEvent(project_id=pid, action="ai_sections", reviewer="AI",
+                      comment=f"{floor}: {len(out.get('callouts', []))} confirmed, {len(out.get('rejected', []))} not confirmed by the drawing text"))
+    s.commit()
+    return out
 
 
 class AiConsentIn(BaseModel):

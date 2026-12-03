@@ -1757,7 +1757,7 @@ function renderRefStats() {
       <select onchange="PV.ref.group=this.value;pvRefRefresh()"><option value="">All slab groups</option>${groups.map((g) => `<option ${R.group === g ? "selected" : ""} value="${esc(g)}">${esc(g)} · ${(PV.data.zones || []).filter((z) => z.row === g).length} zones</option>`).join("")}</select>
       <select onchange="PV.ref.area=this.value;pvRefRefresh()"><option value="">All review areas</option>${areas.map((x) => `<option ${R.area === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
       <button class="${R.pointers ? "on" : ""}" onclick="PV.ref.pointers=!PV.ref.pointers;pvRefRefresh()">Pointers ${R.pointers ? "on" : "off"}</button>
-      <button onclick="pvRefFind('Contractor summary')">Special note</button><button onclick="pvRefFind('Default structural slab instruction')">UNO summary</button><button onclick="pvMethodology()">Approved methodology${REG_CACHE ? ` (${regApproved().length})` : ""}</button>
+      <button onclick="pvRefFind('Contractor summary')">Special note</button><button onclick="pvRefFind('Default structural slab instruction')">UNO summary</button>${all.some((o) => o.section) ? "" : `<button onclick="pvAiSections()" title="The drawing reading found no section callouts on this plan. The AI lists them; each is kept only if its mark and drawing number are printed at that spot.">Find sections with AI</button>`}<button onclick="pvMethodology()">Approved methodology${REG_CACHE ? ` (${regApproved().length})` : ""}</button>
       <span class="small">${refFiltered().length} / ${all.length} observations</span></div></div>`;
   $("#pv-tabname").textContent = "Drawing references";
 }
@@ -1784,6 +1784,7 @@ function refPanel() {
       <tr><td>Status</td><td><span class="pill ${o.status === "Observed" ? "ok" : "warn"}">${esc(o.status)}</span></td></tr>
       <tr><td>Reference</td><td>${esc(o.reference)}</td></tr><tr><td>Link</td><td>${esc(o.correlation)}</td></tr>
       <tr><td>Review</td><td>${esc(o.review)}</td></tr><tr><td>Area</td><td>${esc(o.view)}</td></tr><tr><td>ID</td><td>${esc(o.id)}</td></tr></tbody></table></details>
+    ${o.section && o.section.sheet_id && o.section.located && o.section.located !== "clear" ? `<p class="small muted">This view is not clearly separated on its sheet; when AI is allowed for the tender, the AI places it and the result is used only if it contains the view's printed title.</p>` : ""}
     ${o.section && o.section.sheet_id ? `<img class="secprev" src="${secUrl(o)}" alt="Section ${esc(o.section.mark)}" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')" onerror="this.remove()">` : ""}
     ${o.run ? `<button class="primary" onclick="pvSelectRun('${o.run}')">Open in Miscellaneous</button>` : ""}
     ${o.section ? (o.section.sheet_id ? `<button class="primary" onclick="pvOpenSection(${o.section.sheet_id}, '${esc(o.label)}')">Open section sheet ${esc(o.section.sheet)}</button>`
@@ -2130,6 +2131,8 @@ function reoPanel() {
       ${pens.length ? facts(pens.map((e) => [`${e.mark} · ${penKind(e, d)} · ${e.size_m[0].toFixed(2)} × ${e.size_m[1].toFixed(2)} m`, `${e.length_m.toFixed(2)} m`])) : `<p class="small muted">No penetrations inside the slab.</p>`}
       ${facts([["Slab perimeter", `${so.toFixed(2)} m`], ["Penetration perimeters", `+${sp.toFixed(2)} m`], ["Edge Reo length", `<b>${(so + sp).toFixed(2)} m</b>`, "tot"]])}
       <p class="wsline">${outl.map((e) => e.length_m.toFixed(2)).join(" + ")}${pens.length ? " + " + pens.map((e) => e.length_m.toFixed(2)).join(" + ") : ""} = <b>${(so + sp).toFixed(2)} m</b> (each physical edge counted once).</p>
+      ${outl.some((e) => e.continuation_m) ? `<p class="small muted">Not counted: ${outl.filter((e) => e.continuation_m).map((e) => `${e.continuation_m.toFixed(2)} m along the match line (the slab continues on the next sheet)`).join("; ")}.</p>` : ""}
+      ${r.weight ? `<p class="wsline">${(so + sp).toFixed(2)} m × ${r.weight.rate} kg/m (${esc(r.weight.source)}) = <b>${fmt((so + sp) * r.weight.rate, 2)} kg</b></p>` : ""}
       <p class="small muted">Measured around the included concrete at 1:${d.scale}. Left-out zones (by others, existing, RC) are outside the slab, so their boundary counts as slab edge.</p>
       ${d.edge_item && Math.abs(d.edge_item.length_m - (so + sp)) > 0.05 ? `<p class="small muted">Recorded Edge Reo item: ${fmt(d.edge_item.length_m, 2)} m (from the last read).</p>` : ""}
       ${d.edge_item ? `<div class="row"><span class="pill ${d.edge_item.status === "pending" ? "warn" : "done"}">${d.edge_item.status === "pending" ? "Estimate - accept in the level review" : "Accepted"}</span></div>` : ""}</div>`
@@ -2144,16 +2147,20 @@ function reoPanel() {
   } else if (k === "ps" || k === "sir") {
     const rate = r.choice?.rate;
     body = `<div class="ws">${facts([["Columns on this level (reviewed)", `${fmt(cols, 0)} nos`], ["Rate", rate != null ? `${rate} kg/column` : "from design runs - not entered"]])}
-      ${rate != null ? `<p class="wsline">${fmt(cols, 0)} columns × ${rate} kg/column = <b>${fmt(r.approved, 2)} kg</b></p>` : `<p class="wsline">${fmt(cols, 0)} columns × rate (kg/column from the ${k.toUpperCase()} design runs) = –</p>`}
+      ${rate != null ? `<p class="wsline">${fmt(cols, 0)} columns × ${rate} kg/column = <b>${fmt(r.approved, 2)} kg</b></p>`
+        : r.scenarios?.length ? `<p class="wsline">${fmt(cols, 0)} columns × ${r.scenarios[0].rate} kg/column (CES typical) = <b>${fmt(r.scenarios[0].value, 2)} kg</b> - replace with this job's design-run rate</p>`
+        : `<p class="wsline">${fmt(cols, 0)} columns × rate (kg/column from the ${k.toUpperCase()} design runs) = –</p>`}
+      <p class="small muted">Ordinary columns only - transfer columns are not counted (CES workbook convention).</p>
       <p class="small muted">${k === "ps" ? "PS" : "SIR"} is counted per column; the rate per column comes from the design runs for this job. Columns are highlighted on the plan.</p>
       ${rateBox("kg/column")}</div>`;
   } else if (k === "safety_mesh") {
     const bs = r.beams || [];
-    body = `<div class="ws"><p class="small muted">Mesh placed over beams 350 mm deep or more. Beams are drawn on the plan: green = eligible.</p>
-      ${bs.length ? `<div class="wstable"><table class="tbl small"><thead><tr><th>Beam</th><th>Depth</th><th>Eligible</th><th>Length</th><th>Width</th><th>Plan m²</th></tr></thead><tbody>
-        ${bs.map((b) => `<tr><td>${esc(b.size)}</td><td class="num">${b.depth_mm ?? "?"}</td><td>${b.eligible ? "✓" : b.depth_mm == null ? "?" : "✗"}</td><td class="num">${b.length_m ? b.length_m.toFixed(2) : "–"}</td><td class="num">${b.width_m ?? "?"}</td><td class="num">${b.plan_m2 != null ? b.plan_m2.toFixed(2) : "–"}</td></tr>`).join("")}
+    body = `<div class="ws"><p class="small muted">Mesh placed over beams 350 mm or greater (beam width - e.g. a 300 × 900 edge beam is not included). Beams are drawn on the plan: green = eligible.</p>
+      ${bs.length ? `<div class="wstable"><table class="tbl small"><thead><tr><th>Beam</th><th>W × D</th><th>Eligible</th><th>Length m</th><th>Strip m</th><th>Mesh m²</th></tr></thead><tbody>
+        ${bs.map((b) => `<tr><td>${esc(b.size)}</td><td class="num">${b.width_mm ?? "?"} × ${b.depth_mm ?? "?"}</td><td>${b.eligible ? "✓" : b.width_mm == null ? "?" : "✗"}</td><td class="num">${b.length_m != null ? b.length_m.toFixed(2) : "–"}</td><td class="num">${b.strip_m ?? "–"}</td><td class="num">${b.mesh_m2 != null ? b.mesh_m2.toFixed(2) : "–"}</td></tr>`).join("")}
         </tbody></table></div>` : `<p class="hint">No beams on this level.</p>`}
-      ${r.scenarios?.length ? `<p class="wsline">Σ length × width of eligible beams = <b>${fmt(r.scenarios[0].value, 2)} m²</b> (indicative - mesh coverage comes from the issued details).</p>` : ""}
+      ${r.scenarios?.length ? `<p class="wsline">${bs.filter((b) => b.mesh_m2 != null).map((b) => `${b.length_m.toFixed(2)} × ${b.strip_m}`).join(" + ")} = <b>${fmt(r.scenarios[0].value, 2)} m²</b> - strip width per beam is the estimator's call (0.6–1.8 m in CES workbooks).</p>` : ""}
+      ${r.missing_lengths?.length ? `<p class="small muted">No measured length yet for: ${esc(r.missing_lengths.join(", "))}.</p>` : ""}
       <div class="row"><input id="pc-${k}" type="number" step="any" placeholder="coverage m²" style="width:120px" value="${r.choice?.coverage ?? ""}"/><button class="primary" onclick="pvSetRule('${k}')">Save coverage</button></div></div>`;
   } else if (k === "external_mesh") {
     const c = r.choice || {};
@@ -2169,3 +2176,11 @@ function reoPanel() {
     <div class="row small"><span class="pill ${st[0]}">${st[1]}</span><span class="hint">${esc(r.reason)}</span></div>
     <p class="small"><b>Rule:</b> ${esc(r.basis)}</p>${body}`;
 }
+
+window.pvAiSections = async () => {
+  try {
+    const r = await api(`/projects/${S.project.id}/levels/${encodeURIComponent(PV.floor)}/ai-sections${PV.sheet ? `?sheet=${PV.sheet}` : ""}`, { method: "POST" });
+    toast(`AI found ${r.callouts.length} section callout(s) confirmed by the drawing text${r.rejected?.length ? `; ${r.rejected.length} not confirmed and ignored` : ""}`);
+    await openPlan(PV.floor, true);
+  } catch (e) { toast(String(e.message || e)); }
+};

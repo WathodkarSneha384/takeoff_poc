@@ -299,13 +299,17 @@ drawing_engine:
 # rule version used. Reported values, measured traces, scenarios and approved quantities are
 # separate fields; a scenario never overwrites anything.
 estimating_rules:
-  version: "CES-2026-11-27.1"
+  version: "CES-2026-12-03.1"
+  # typical rates confirmed from a CES workbook (Q250612 Canterbury Bulldogs, 260203_FINAL formulas)
+  evidence: "Q250612 Quantities-PT.xlsx: AB/Misc = level area x 0.5 kg/m2; PS/SIR = Cols (not T Cols) x 20 kg; Edge Reo 10 kg/m; Fold 20-30 kg/m; Safety Mesh = sum(beam length x strip width) over beams >= 350 wide, strip 0.6-1.8 m per beam"
   rules:
     edge_reo:
       label: Edge Reo
       basis: Slab perimeter plus every penetration perimeter (stairs, lift cores), each physical edge counted once.
       input: measured edge length (m)
       output_unit: m
+      typical_rate: 10
+      rate_unit: kg/m
     ab:
       label: AB
       basis: Total slab / pour area x allowance. Typical 0.5 kg/m2, towards 1.0 kg/m2 for heavy loading, crack control or dense PT anchors.
@@ -323,21 +327,24 @@ estimating_rules:
     ps:
       label: PS
       basis: Reconciled eligible column count x a rate derived from its own design runs.
-      input: reviewed column count (nos)
+      input: reviewed column count (nos) - ordinary columns only, transfer columns are not counted
       output_unit: kg
       rate_unit: kg/column
+      typical_rate: 20
     sir:
       label: SIR
       basis: Reconciled eligible column count x a rate derived separately from its design runs.
-      input: reviewed column count (nos)
+      input: reviewed column count (nos) - ordinary columns only, transfer columns are not counted
       output_unit: kg
       rate_unit: kg/column
+      typical_rate: 20
     safety_mesh:
       label: Safety Mesh
-      basis: Mesh over eligible beams 350 mm deep or more; limits from the issued details.
-      input: eligible beams (D >= 350 mm) and their mesh coverage (m2)
+      basis: Mesh placed over beams 350 mm or greater (beam width; e.g. a 300 x 900 edge beam is not included) - length x mesh strip width per beam.
+      input: eligible beams (W >= 350 mm), their lengths and mesh strip widths (m)
       output_unit: m2
-      min_beam_depth_mm: 350
+      min_beam_width_mm: 350
+      typical_strip_m: 0.9
     external_mesh:
       label: External Mesh
       basis: External slab area from the architectural drawings, less any overlap already under Safety Mesh.

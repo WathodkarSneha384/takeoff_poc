@@ -71,7 +71,9 @@ def test_drawing_review_flow(tmp_path, monkeypatch):
         R = next(l for l in c.get(f"/api/projects/{pid}/rules").json()["levels"] if l["floor"] == "L2")["rules"]
         ab = next(r for r in R if r["rule"] == "ab")
         assert ab["status"] == "scenario" and len(ab["scenarios"]) == 2
-        assert next(r for r in R if r["rule"] == "ps")["status"] == "unresolved"
+        ps = next(r for r in R if r["rule"] == "ps")
+        assert ps["status"] == "scenario" and ps["approved"] is None             # CES typical 20 kg/column shown, not approved
+        assert ps["scenarios"][0]["rate"] == 20
         assert c.post(f"/api/projects/{pid}/rules/L2/ab", json={"reviewer": "A", "rate": 0.5}).status_code == 200
         R = next(l for l in c.get(f"/api/projects/{pid}/rules").json()["levels"] if l["floor"] == "L2")["rules"]
         ab = next(r for r in R if r["rule"] == "ab")
