@@ -1261,6 +1261,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     m = slab.mask
     outline_mode = slab.regions is not None
     marks, unresolved_marks, regions = slab.marks, slab.unresolved, slab.regions
+    slab.mask = slab.regions = None          # memory: the arrays live on in m / regions only
     m = ndi.binary_opening(m, iterations=1)
     # Memory: work per object slice (no full-sheet int64 temporaries) - a 1 GB host must fit.
     lab, k = ndi.label(m)
@@ -1332,12 +1333,16 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     x0, x1 = max(0, xs_.min() - pad), min(W, xs_.max() + pad + 1)
     mc = m[y0:y1, x0:x1]
     lines = ndi.binary_closing(np.array(ln)[y0:y1, x0:x1] > 0, structure=np.ones((3, 3)), iterations=3)
+    del dl, ln
+    hatch_crop = np.array(hatch)[y0:y1, x0:x1] > 0       # memory: only the plan's box is needed
+    del dh, hatch
     if outline_mode:          # each closed outline is one slab region; interior linework is detail, not a boundary
         lines[:] = False
     cells = mc & ~lines
     if outline_mode:          # one cell per slab region found around its mark
         cl = np.where(mc, regions[y0:y1, x0:x1], 0).astype(np.int32)
         ck = int(cl.max())
+        regions = None
     else:
         cl, ck = ndi.label(cells)
     csz = np.bincount(cl.ravel(), minlength=ck + 1)[1:] * px_m2 if ck else np.array([])
@@ -1352,8 +1357,7 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
     for r0 in range(0, sub.shape[0], 512):          # row blocks keep the index temporaries small
         r1 = min(sub.shape[0], r0 + 512)
         sub[r0:r1] = np.where(mc[r0:r1], seed[iy[r0:r1], ix[r0:r1]], 0)
-    del iy, ix, cl, cells
-    hatch_px = np.array(hatch) > 0
+    del iy, ix, cl, cells, seed, lines
 
     uno = dic["uno"]
     dflt = uno["slab"]["thickness"] if uno["slab"] else ""
@@ -1384,11 +1388,18 @@ def measure_page(pdf_path: str, page_index: int, overlay_path: str = "", profile
             cell_words[int(full[yy, xx])] = cell_words.get(int(full[yy, xx]), "") + " " + w[4].upper()
 
     # merge cells into zones: same tag kind+thickness and touching -> one zone
-    ids = [int(i) for i in np.unique(full[y0:y1, x0:x1]) if i]
-    fsub, hsub = full[y0:y1, x0:x1].ravel(), hatch_px[y0:y1, x0:x1].ravel()
-    nlab = int(fsub.max()) + 1
-    cnt = np.bincount(fsub, minlength=nlab)
-    hcnt = np.bincount(fsub, weights=hsub.astype(np.float64), minlength=nlab)
+    # memory: count on views (full is zero outside the plan box), never a copy of the sheet
+    fbox = full[y0:y1, x0:x1]
+    nlab = int(fbox.max()) + 1
+    cnt = np.zeros(nlab, np.int64)
+    hcnt = np.zeros(nlab, np.int64)
+    for r0 in range(0, fbox.shape[0], 512):         # row blocks: no int64 copy of the whole plan
+        blk = fbox[r0:r0 + 512]
+        cnt += np.bincount(blk.ravel(), minlength=nlab)
+        hcnt += np.bincount(blk[hatch_crop[r0:r0 + 512]], minlength=nlab)   # hatched pixels per cell
+    hcnt = hcnt.astype(np.float64)
+    ids = [int(i) for i in np.nonzero(cnt)[0] if i]
+    del hatch_crop, fbox, blk
     areas = {i: float(cnt[i]) * px_m2 for i in ids}
     hatch_frac = {i: float(hcnt[i]) / max(1.0, float(cnt[i])) for i in ids}
     zones: list[Zone] = []

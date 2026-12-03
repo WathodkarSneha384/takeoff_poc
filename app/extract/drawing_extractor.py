@@ -42,6 +42,29 @@ def applies(sheet: SheetSource) -> bool:
     return bool(_re.search(r"\bPLAN\b", up[0]))
 
 
+def _measure_here(pdf: str, page: int, overlay: str, profile_name):
+    from app.profiles import get_profile
+    return eng.measure_page(pdf, page, overlay, profile=get_profile(profile_name))
+
+
+def measure_isolated(pdf: str, page: int, overlay: str, profile_name, _target=None):
+    """Measure one page in its own worker process. A large sheet can need several hundred MB; if a page
+    needs more memory than the host has, only that worker is stopped - the web server keeps running and
+    the page is reported as not measured. All of the page's memory is returned when the worker ends.
+    TAKEOFF_MEASURE_ISOLATED=0 measures in this process (tests, local debugging).
+    Returns None when the worker died (out of memory)."""
+    if os.getenv("TAKEOFF_MEASURE_ISOLATED", "1").strip() == "0":
+        return _measure_here(pdf, page, overlay, profile_name)
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+    with ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn")) as ex:
+        try:
+            return ex.submit(_target or _measure_here, pdf, page, overlay, profile_name).result()
+        except BrokenProcessPool:
+            return None
+
+
 class DrawingExtractor:
     name = "drawing"
 
@@ -56,7 +79,12 @@ class DrawingExtractor:
             overlay = str(Path(sheet.render_path).with_name(Path(sheet.render_path).stem + "_measured.png"))
         from app.profiles import get_profile
         prof = get_profile(sheet.meta.get("profile"))
-        m = eng.measure_page(sheet.meta["pdf_path"], sheet.page_index, overlay, profile=prof)
+        m = measure_isolated(sheet.meta["pdf_path"], sheet.page_index, overlay, sheet.meta.get("profile"))
+        if m is None:
+            res.warnings.append({"code": "NOT_MEASURABLE", "message":
+                                 "This sheet needed more memory than the server has, so it was not measured - "
+                                 "the rest of the set was read. Add memory to the server and re-read, or enter this level by hand."})
+            return res
         if not m.ok:
             res.warnings.append({"code": "NOT_MEASURABLE", "message": "; ".join(m.notes) or "could not measure"})
             return res

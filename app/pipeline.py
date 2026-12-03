@@ -1,6 +1,7 @@
 """Upload -> ingest -> extract -> store. Runs as a background task per drawing."""
 from __future__ import annotations
 
+import json
 import re
 
 import logging
@@ -139,8 +140,38 @@ def _remove_cancelled(drawing_id: int) -> None:
     progress.clear_cancel(drawing_id)
 
 
+MAX_RESUMES = 2
+
+
+def _resume_counts(update: dict | None = None) -> dict:
+    """How often each drawing has been restarted after the server went down while reading it."""
+    f = settings.data_dir / "resume_attempts.json"
+    try:
+        cur = json.loads(f.read_text()) if f.exists() else {}
+    except Exception:  # noqa: BLE001
+        cur = {}
+    if update is not None:
+        cur = update
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(cur))
+        except Exception:  # noqa: BLE001
+            pass
+    return cur
+
+
+def _clear_resume(drawing_id: int) -> None:
+    c = _resume_counts()
+    if str(drawing_id) in c:
+        c.pop(str(drawing_id))
+        _resume_counts(c)
+
+
 def resume_interrupted() -> list[int]:
-    """After a restart, drawings that were being read are read again from the start."""
+    """After a restart, drawings that were being read are read again from the start - at most
+    MAX_RESUMES times. A drawing that keeps taking the server down (e.g. out of memory) is marked
+    failed instead, so one file can never keep the whole site in a restart loop."""
+    counts = _resume_counts()
     with Session(engine) as s:
         for d in s.exec(select(Drawing).where(Drawing.status == "cancelling")).all():
             progress.cancel(d.id)
@@ -148,12 +179,23 @@ def resume_interrupted() -> list[int]:
         todo = s.exec(select(Drawing).where(Drawing.status.in_(["processing", "uploaded"]))).all()
         ids = []
         for d in todo:
+            n = int(counts.get(str(d.id), 0))
+            if d.status == "processing" and n >= MAX_RESUMES:
+                d.status = "failed"
+                d.error = (f"The server stopped {n + 1} times while reading this file (most likely it ran out of memory), "
+                           "so it was not read again automatically. Add memory to the server, then re-read the file.")
+                s.add(d)
+                counts.pop(str(d.id), None)
+                continue
+            if d.status == "processing":
+                counts[str(d.id)] = n + 1
             for sh in s.exec(select(Sheet).where(Sheet.drawing_id == d.id)).all():
                 _delete_sheet(s, sh)
             d.status = "uploaded"
             s.add(d)
             ids.append(d.id)
         s.commit()
+    _resume_counts(counts)
     if ids:
         for did in ids:
             progress.update(did, phase="queued", action="Waiting for the previous file to finish")
@@ -271,6 +313,7 @@ def _process_drawing(drawing_id: int) -> None:
                     _store(s, drawing, src, choose_extractor(src, rules).extract(src))
             progress.update(drawing.id, phase="finish", action="Checking levels across the set", current="")
             drawing.status = "extracted"
+            _clear_resume(drawing_id)
             s.add(drawing)
             s.commit()
             flag_duplicate_floors(s, drawing.project_id)
@@ -286,6 +329,7 @@ def _process_drawing(drawing_id: int) -> None:
             drawing = s.get(Drawing, drawing_id)
             drawing.status = "failed"
             drawing.error = f"{exc}\n{traceback.format_exc(limit=3)}"
+            _clear_resume(drawing_id)
             s.add(drawing)
             s.commit()
 
