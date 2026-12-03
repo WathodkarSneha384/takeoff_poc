@@ -23,7 +23,7 @@ from app.extract.vision_extractor import VisionExtractor
 from app.glossary.loader import exception_message, load_glossary
 from app.ingest.router import ingest
 from app import progress
-from app.models import ClientCheck, Drawing, LegendRule, Sheet, TakeoffItem
+from app.models import ClientCheck, Drawing, LegendRule, Project, Sheet, TakeoffItem
 from app.takeoff.aggregate import headline_quantity
 
 log = logging.getLogger(__name__)
@@ -191,9 +191,12 @@ def _process_drawing(drawing_id: int) -> None:
             weights = [12.0 if (engine_on and x.kind == "pdf" and drawing_applies(x)) else
                        (1.5 if x.meta.get("markups") else 0.3) for x in sources]
             total_w = sum(weights) or 1.0
+            from app.profiles import profile_name_for
+            prof_name = profile_name_for(s.get(Project, drawing.project_id))
             for n_src, src in enumerate(sources):
                 _check_cancel(drawing.id)
                 _release_memory()
+                src.meta["profile"] = prof_name
                 if drawing.scale_m_per_px:
                     src.scale_m_per_px = drawing.scale_m_per_px
                 title = (src.meta.get("title") or "")[:80]

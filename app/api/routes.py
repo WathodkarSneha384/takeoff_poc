@@ -44,11 +44,19 @@ class ProjectPatch(BaseModel):
     consultant: Optional[str] = None
     tender_ref: Optional[str] = None
     instructions: Optional[str] = None
+    profile: Optional[str] = None
+
+
+def _check_profile(name: str | None) -> None:
+    from app.profiles import available_names
+    if name and name not in available_names():
+        raise HTTPException(422, f"Unknown profile '{name}'. Available: {', '.join(sorted(available_names()))}")
 
 
 @router.patch("/projects/{pid}")
 def patch_project(pid: int, body: ProjectPatch, s: Session = DB) -> Project:
     p = _get(s, Project, pid)
+    _check_profile(body.profile)
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(p, k, v)
     s.add(p)
@@ -63,10 +71,12 @@ class ProjectIn(BaseModel):
     consultant: str = ""
     tender_ref: str = ""
     instructions: str = ""
+    profile: str = ""
 
 
 @router.post("/projects")
 def create_project(body: ProjectIn, s: Session = DB) -> Project:
+    _check_profile(body.profile)
     p = Project(**body.model_dump())
     s.add(p)
     s.commit()
@@ -1293,6 +1303,57 @@ def inspector_csv(pid: int, s: Session = DB):
     csv.writer(buf).writerows(["" if v is None else v for v in r] for r in elements_table(project_handover(s, pid)))
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{p.tender_ref or pid} inspector elements.csv"'})
+
+
+@router.get("/profiles")
+def profiles_list() -> list[dict]:
+    """Customer profiles a tender can use (built-in and configured from YAML)."""
+    from app.profiles import list_profiles
+    return list_profiles()
+
+
+@router.get("/app-info")
+def app_info() -> dict:
+    """Branding and defaults for this deployment (glossary 'app:' section; CES values if not set)."""
+    from app.glossary.loader import load_glossary
+    from app.profiles import default_profile_name
+    a = load_glossary().get("app") or {}
+    return {"name": a.get("name", "Concrete take-off"), "company": a.get("company", "Concrete Engineering Solutions"),
+            "logo": a.get("logo", "assets/ces-logo.png"),
+            "headline": a.get("headline", "Drawings in, Quantities-PT workbook out"),
+            "default_profile": default_profile_name()}
+
+
+def _estimate(s: Session, pid: int) -> dict:
+    from app.inspector import project_handover
+    from app.inspector.estimate import project_estimate
+    from app.profiles import profile_for
+    p = _get(s, Project, pid)
+    est = project_estimate(project_handover(s, pid), profile_for(p))
+    est["profile"]["tender_choice"] = p.profile or None
+    est["levels"] = list(dict.fromkeys(ln["floor"] for ln in est["lines"]))
+    return est
+
+
+@router.get("/projects/{pid}/estimate")
+def project_estimate_view(pid: int, s: Session = DB) -> dict:
+    """Bill of quantities under the tender's profile, every line traced to its drawing elements."""
+    return _estimate(s, pid)
+
+
+@router.get("/projects/{pid}/estimate.csv")
+def project_estimate_csv(pid: int, s: Session = DB):
+    import csv
+    import io
+
+    from fastapi.responses import Response
+
+    from app.inspector.estimate import estimate_table
+    p = _get(s, Project, pid)
+    buf = io.StringIO()
+    csv.writer(buf).writerows(["" if v is None else v for v in r] for r in estimate_table(_estimate(s, pid)))
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{p.tender_ref or pid} estimate.csv"'})
 
 
 @router.get("/registry")

@@ -17,6 +17,8 @@ class Interpretation:
 class Profile:
     name = "base"
     label = "Base"
+    description = ""
+    output = "bill"          # bill = a bill of quantities from the reading; workbook = the profile has its own workbook export
 
     # ---- slab regions
     def classify_region(self, facts: dict, ctx: dict) -> Interpretation:
@@ -36,3 +38,15 @@ class Profile:
         return {"column": "column", "transfer": "t_column"}.get(kind)
 
     edge_reo_confidence = 0.6
+
+    # ---- estimate (app.inspector.estimate)
+    def slab_label(self, thickness_mm, kind: str | None, workbook_row: str | None) -> str:
+        """Name of a slab line in the estimate."""
+        if thickness_mm is None:
+            return "Slab - thickness unknown"
+        return f"Slab {thickness_mm} mm" + (" (external)" if kind == "ext" else "")
+
+    def rates(self) -> list[dict]:
+        """Allowances priced off a measured quantity: {item, basis, rate, rate_unit, out_unit, note}.
+        basis is one of app.inspector.estimate.BASES. Empty = quantities only."""
+        return []

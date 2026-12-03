@@ -438,3 +438,17 @@ button.refbtn:hover { border-color: #e07b06; background: #fffaf2; }
 #pv-svg line.reo-beam { stroke: #9ca3af; stroke-width: 10; stroke-opacity: .6; stroke-linecap: round; }
 #pv-svg line.reo-beam.ok { stroke: #16a34a; }
 .sheetpick { display: inline-flex; gap: 4px; margin-right: 8px; } .sheetpick button { padding: 4px 10px; } .sheetpick button.on { background: #1f3a5f; color: #fff; border-color: #1f3a5f; }
+
+/* step 4 results: workbook | estimate | drawing inspector */
+.res-tabs { margin: 0 0 12px; }
+.res-tabs button[hidden] { display: none; }
+.pill.st-verified { background: var(--okbg); color: var(--ok); }
+.pill.st-provisional { background: var(--warnbg); color: var(--warn); }
+.pill.st-held { background: var(--badbg); color: var(--bad); }
+.pill.st-rejected { background: #eef1f5; color: #6b7280; text-decoration: line-through; }
+.chips .chip.st-verified b { color: var(--ok); } .chips .chip.st-provisional b { color: var(--warn); }
+.chips .chip.st-held b { color: var(--bad); } .chips .chip.st-rejected b { color: #6b7280; }
+.insp-filters { gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+.insp-filters input { min-width: 240px; }
+#insp-table td .why, #est-table td .why { font-size: 11px; color: #6b7280; margin-top: 2px; }
+.prof-desc { display: block; font-weight: normal; margin-top: 4px; }

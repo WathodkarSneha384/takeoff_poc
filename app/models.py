@@ -24,6 +24,7 @@ class Project(SQLModel, table=True):
     instructions: str = ""
     consultant: str = ""
     level_settings: dict = Field(default_factory=dict, sa_column=Column(JSON))  # {"L1": {"pours": 2}}
+    profile: str = ""             # customer profile for this tender ("" = the deployment default)
     created_at: datetime = Field(default_factory=now)
 
 

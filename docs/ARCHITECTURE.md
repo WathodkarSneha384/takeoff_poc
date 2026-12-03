@@ -41,8 +41,11 @@ totals, reason); `slab_category`, `fold_min_mm`, `column_category`, `edge_reo_co
 * `generic` - the physical reading only: every region at its own designation, nothing left out for
   commercial reasons.
 
-Selected by `profile:` in `app/glossary/glossary.yaml`. A new customer = a new profile file; layer 1
-does not change. Every element in the handover carries both the physical reading and the profile's
+Each tender picks its profile (`Project.profile`, chosen on the tender form); blank = the deployment
+default (`profile:` in `app/glossary/glossary.yaml`). A new customer = a new profile, either in code
+(`app/profiles/*.py`) or as data: a YAML file in `app/profiles/configs/` or `<data dir>/profiles/`
+(template: `app/profiles/configs/example-customer.yaml.example`) with its in/out rules, line names and
+allowances (basis x rate). Layer 1 does not change. Every element in the handover carries both the physical reading and the profile's
 `estimate`, so the original inspected quantities are always kept.
 
 ## Physical checks (step 4)
@@ -63,6 +66,21 @@ does not change. Every element in the handover carries both the physical reading
   incl. 'DWG Number' labels); the view is found on the target sheet by its title ('SECTION GR.3',
   'SECTION 3', 'SECTION' + bubbled mark) and previewed. A reference to a drawing not uploaded is an exception.
 * **Unallocated regions**: enclosed areas next to a slab with no slab mark are reported, not counted.
+
+## 3. Review views (step 6)
+Step 4 of the app shows, for any profile:
+* **Drawing inspector** (`GET /projects/{pid}/inspector`, `.csv`) - every element read from the drawings
+  with quantity, method, status (verified / provisional / held / rejected), human approval and what the
+  profile made of it; the exception register; the drawing register (readers used, scale check).
+* **Estimate** (`GET /projects/{pid}/estimate`, `.csv`; `app/inspector/estimate.py`) - a bill of
+  quantities per level built only from those elements: slabs by thickness (named by the profile), openings,
+  edges, columns by mark and size, beams, folds, items left out of the totals with the reason, open items,
+  and the profile's allowances as scenarios. Each line lists its element ids, worst status and approval;
+  an unmeasured input makes the line null, never 0.
+* **Workbook** - only for a profile with its own workbook export (`output = "workbook"`, CES).
+
+Branding (name, company, logo, headline) comes from an optional `app:` section in glossary.yaml
+(`GET /app-info`); without it the CES values are used.
 
 ## Known limits (next steps)
 * Thickness boxes whose region is open on the sheet are held (Tamarama: many) - a boundary is never invented.

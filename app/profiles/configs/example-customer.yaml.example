@@ -1,0 +1,28 @@
+# Template for a new customer profile. Copy to <name>.yaml in this folder (or in <data dir>/profiles/
+# on the server, which survives redeploys), edit, and restart. The profile then appears in the
+# "Estimating profile" list of every tender. Everything is optional - anything left out behaves like
+# the generic profile (quantities exactly as drawn).
+
+name: example-customer
+label: Example Builders - RC bill of quantities
+description: Reinforced-concrete builder. By-others areas out of the totals, everything else as drawn,
+  reinforcement priced at the customer's allowance rates.
+
+rules:
+  local_tag_keeps_uno: false      # true = a small tag inside the main slab keeps the sheet's UNO thickness
+  rc_in_totals: true              # false = RC-tagged regions are left out of the totals
+  hatched_in_totals: true         # false = cross-hatched regions are left out of the totals
+  exclude_words:                  # words inside a region that take it out of the totals (with the reason shown)
+    BY OTHERS: Shown as work by others
+    BONDEK: Composite deck - not in this package
+  fold_min_mm: 0                  # setdowns shallower than this are not counted as folds
+
+slab_label: "{thickness} mm slab{ext}"   # how slab lines are named; {ext} = " (external)" for external slabs
+
+# Allowances = measured quantity x rate. Bases: slab_area, slab_volume, edge_length, column_count,
+# beam_length, beam_mesh_area (needs min_beam_width_mm and strip_m), fold_length, opening_count, opening_area.
+rates:
+  - {item: Slab reinforcement, basis: slab_area, rate: 25, rate_unit: kg/m2, out_unit: kg, note: "customer typical"}
+  - {item: Edge bars, basis: edge_length, rate: 6, rate_unit: kg/m, out_unit: kg}
+  - {item: Column starter bars, basis: column_count, rate: 15, rate_unit: kg/column, out_unit: kg}
+  - {item: Mesh over beams, basis: beam_mesh_area, rate: 1, rate_unit: m2/m2, out_unit: m2, min_beam_width_mm: 400, strip_m: 1.2}

@@ -9,6 +9,8 @@ from app.profiles.base import Interpretation, Profile
 class GenericProfile(Profile):
     name = "generic"
     label = "Drawing reading (no customer rules)"
+    description = ("Quantities exactly as drawn: every region at its own designation or the sheet's UNO note, nothing "
+                   "left out for commercial reasons, no allowances. Use for any customer without a profile of their own.")
     fold_min_mm = 0
 
     def classify_region(self, facts: dict, ctx: dict) -> Interpretation:

@@ -331,9 +331,9 @@ def _dictionary(geo: dict) -> list[dict]:
 def project_handover(s: Session, pid: int) -> dict:
     """The full Inspector package for one tender (all uploaded drawings)."""
     from app.extract.drawing_engine import title_block
-    from app.profiles import get_profile
+    from app.profiles import profile_name_for
     p = s.get(Project, pid)
-    profile = get_profile().name
+    profile = profile_name_for(p)
     register, elements, exceptions, levels = [], [], [], {}
     numbers = None
     sheets = s.exec(select(Sheet).where(Sheet.project_id == pid).order_by(Sheet.drawing_id, Sheet.page_index)).all()

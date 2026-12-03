@@ -55,7 +55,7 @@ class DrawingExtractor:
         if sheet.render_path:
             overlay = str(Path(sheet.render_path).with_name(Path(sheet.render_path).stem + "_measured.png"))
         from app.profiles import get_profile
-        prof = get_profile()
+        prof = get_profile(sheet.meta.get("profile"))
         m = eng.measure_page(sheet.meta["pdf_path"], sheet.page_index, overlay, profile=prof)
         if not m.ok:
             res.warnings.append({"code": "NOT_MEASURABLE", "message": "; ".join(m.notes) or "could not measure"})

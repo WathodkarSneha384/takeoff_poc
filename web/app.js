@@ -59,6 +59,7 @@ $("#new-project").addEventListener("submit", async (e) => {
 
 // ---------------------------------------------------------------- project + stepper
 async function openProject(id, step) {
+  if (S.project?.id !== id) S.res = null;
   $("#home").hidden = true; $("#glossary").hidden = true; $("#project").hidden = false;
   S.glossary ||= await api("/glossary");
   history.replaceState(null, "", `#p${id}`);
@@ -76,6 +77,7 @@ async function refresh(id = S.project.id) {
   S.levels = S.drawings.length && !S.drawings.some(busy) ? await api(`/projects/${id}/levels`) : null;
   $("#crumb").innerHTML = `<a href="#" onclick="goHome();return false;">Back to tenders</a> &nbsp;/&nbsp; ${esc(S.project.name)}${S.project.tender_ref ? " · " + esc(S.project.tender_ref) : ""}`;
   navOn("nav-tenders");
+  $("#s4-name").textContent = profOf(S.project.profile)?.output === "workbook" ? "Workbook" : "Estimate";
   // stepper state
   const sum = S.levels?.summary;
   const marks = { 1: true, 2: S.drawings.length && !S.drawings.some(busy), 3: sum && sum.levels && !sum.needs_check && !sum.ready };
@@ -95,18 +97,25 @@ function renderStep() {
   if (S.step === 1) renderTender();
   if (S.step === 2) renderUpload();
   if (S.step === 3) { renderLevels(); autoPlan(); }
-  if (S.step === 4) renderWorkbook();
+  if (S.step === 4) renderResults();
 }
 
 // ---------------------------------------------------------------- step 1
 function renderTender() {
   const f = $("#edit-project");
   ["name", "tender_ref", "client", "consultant"].forEach((k) => (f.elements[k].value = S.project[k] || ""));
+  if (f.elements.profile) { f.elements.profile.value = S.project.profile || ""; profDesc(f.elements.profile); }
 }
 $("#edit-project").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await api(`/projects/${S.project.id}`, { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) });
-  await refresh(); toast("Saved"); goStep(2);
+  const body = Object.fromEntries(new FormData(e.target));
+  const changed = (body.profile || "") !== (S.project.profile || "");
+  await api(`/projects/${S.project.id}`, { method: "PATCH", body });
+  if (changed && S.drawings.length && confirm(`The estimating profile is now "${profOf(body.profile)?.label}".\n\nRe-read the drawings so every level is measured under it? Review edits on these drawings are discarded. (Cancel keeps the current reading - the estimate and inspector already use the new profile's names and allowances.)`)) {
+    await api(`/projects/${S.project.id}/reprocess`, { method: "POST" });
+    S.res = null; await refresh(); toast("Re-reading the drawings under the new profile"); goStep(2); return;
+  }
+  S.res = null; await refresh(); toast("Saved"); goStep(2);
 });
 
 // ---------------------------------------------------------------- step 2
@@ -449,7 +458,7 @@ $("#tpl-btn").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- start
 const m = location.hash.match(/^#p(\d+)/);
-m ? openProject(+m[1]) : goHome();
+loadMeta().catch(() => {}).finally(() => (m ? openProject(+m[1]) : goHome()));
 
 // ---------------------------------------------------------------- level drawing (measured from the drawing)
 const PV = { data: null, tab: "All", sel: null, zoom: 1, base: 1 };
@@ -1173,7 +1182,9 @@ async function autoPlan() {
   if (!S.levels) return;
   const lv = S.levels.levels.filter((l) => l.sheets.some((x) => x.extractor === "drawing"));
   if (!lv.length) { $("#plan-view").hidden = true; return; }
-  const f = PV.floor && lv.some((l) => l.floor === PV.floor) && PV.project === S.project.id ? PV.floor : lv[0].floor;
+  const want = S.wantFloor; S.wantFloor = null;
+  const f = want && lv.some((l) => l.floor === want) ? want
+    : PV.floor && lv.some((l) => l.floor === PV.floor) && PV.project === S.project.id ? PV.floor : lv[0].floor;
   if (PV.project !== S.project.id) { PV.pour = null; PV.data = null; PV.floor = null; }
   PV.project = S.project.id;
   await openPlan(f, true);
@@ -2184,3 +2195,149 @@ window.pvAiSections = async () => {
     await openPlan(PV.floor, true);
   } catch (e) { toast(String(e.message || e)); }
 };
+
+
+// ---------------------------------------------------------------- profiles + branding
+async function loadMeta() {
+  [S.profiles, S.app] = await Promise.all([api("/profiles"), api("/app-info")]);
+  if (S.app) {
+    $("#app-name").textContent = S.app.name; $("#app-headline").textContent = S.app.headline;
+    const l = $("#app-logo"); l.src = S.app.logo; l.alt = S.app.company; $(".logo").title = S.app.company;
+  }
+  const dflt = S.profiles.find((p) => p.default);
+  document.querySelectorAll(".prof-select").forEach((sel) => {
+    sel.innerHTML = `<option value="">Default - ${esc(dflt?.label || "")}</option>` +
+      S.profiles.map((p) => `<option value="${esc(p.name)}">${esc(p.label)}</option>`).join("");
+    sel.onchange = () => profDesc(sel);
+    profDesc(sel);
+  });
+}
+function profOf(name) { return (S.profiles || []).find((p) => p.name === name) || (S.profiles || []).find((p) => p.default); }
+function profDesc(sel) {
+  const p = profOf(sel.value), box = sel.parentElement.querySelector(".prof-desc");
+  if (box) box.textContent = p ? p.description + (p.allowances.length ? ` Allowances: ${p.allowances.join(", ")}.` : " Quantities only, no allowances.") : "";
+}
+
+// ---------------------------------------------------------------- step 4: results (workbook | estimate | inspector)
+function renderResults() {
+  const hasWb = profOf(S.project.profile)?.output === "workbook";
+  $('#res-tabs [data-r="wb"]').hidden = !hasWb;
+  if (!S.res || (S.res === "wb" && !hasWb)) S.res = hasWb ? "wb" : "est";
+  document.querySelectorAll("#res-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.r === S.res));
+  $("#res-wb").hidden = S.res !== "wb"; $("#res-est").hidden = S.res !== "est"; $("#res-insp").hidden = S.res !== "insp";
+  if (S.res === "wb") renderWorkbook(); else if (S.res === "est") renderEstimate(); else renderInspector();
+}
+document.querySelectorAll("#res-tabs button").forEach((b) => b.addEventListener("click", () => { S.res = b.dataset.r; renderResults(); }));
+const stPill = (s) => `<span class="pill st-${esc(s)}">${esc(s)}</span>`;
+const jsArg = (v) => esc(JSON.stringify(v ?? null));
+window.estOpen = (floor) => { S.wantFloor = floor; goStep(3); };
+
+let EST = null;
+async function renderEstimate() {
+  const pid = S.project.id;
+  $("#dl-est").href = `/api/projects/${pid}/estimate.csv`;
+  if (!S.drawings.length) { $("#est-loading").hidden = false; $("#est-loading").textContent = "Upload drawings first (step 2)."; return; }
+  $("#est-loading").hidden = false; $("#est-loading").textContent = "Building the estimate…"; $("#est-table").innerHTML = "";
+  const ticket = (S.estTicket = (S.estTicket || 0) + 1);
+  const d = await api(`/projects/${pid}/estimate`);
+  if (ticket !== S.estTicket) return;
+  EST = d; $("#est-loading").hidden = true;
+  const p = d.profile;
+  $("#est-profile").innerHTML = `Profile: <b>${esc(p.label)}</b>${p.tender_choice ? "" : " (default)"} · ${esc(p.description)} <a href="#" onclick="goStep(1);return false;">Change</a>`;
+  const sel = $("#est-level"), cur = sel.value;
+  sel.innerHTML = `<option value="">All levels</option>` + d.levels.map((f) => `<option value="${esc(f)}" ${f === cur ? "selected" : ""}>${esc(f || "(no level)")}</option>`).join("");
+  const bs = d.summary.by_status || {};
+  $("#est-cards").innerHTML = `<span class="chip"><b>${d.summary.levels}</b>levels</span><span class="chip"><b>${d.summary.lines}</b>lines</span>` +
+    ["verified", "provisional", "held"].map((k) => `<span class="chip st-${k}"><b>${bs[k] || 0}</b>${k}</span>`).join("") +
+    `<span class="chip"><b>${d.summary.exceptions}</b>exceptions</span>`;
+  $("#est-notes").innerHTML = d.notes.map(esc).join("<br>");
+  $("#est-totals").innerHTML = `<tr><th>Group</th><th>Item</th><th class="n">Qty</th><th>Unit</th><th class="n">Levels</th><th>Status</th></tr>` +
+    d.totals.map((x) => `<tr><td>${esc(x.group)}</td><td>${esc(x.item)}</td><td class="n">${x.qty === null ? "<i>not measured</i>" : fmt(x.qty, x.unit === "nos" ? 0 : 2)}</td>
+      <td>${esc(x.unit)}</td><td class="n">${x.levels}</td><td>${stPill(x.status)}</td></tr>`).join("");
+  drawEstimate();
+}
+function drawEstimate() {
+  if (!EST) return;
+  const lv = $("#est-level").value, out = $("#est-out").checked;
+  const rows = EST.lines.filter((l) => (!lv || l.floor === lv) && (out || l.in_totals));
+  let h = `<tr><th>Level</th><th>Group</th><th>Item</th><th class="n">Qty</th><th>Unit</th><th>Rate</th><th>Status</th><th>Approval</th><th>Basis / why</th><th class="n">From</th></tr>`;
+  let last;
+  for (const l of rows) {
+    const lvCell = l.floor !== last ? esc(l.floor || "(no level)") : ""; last = l.floor;
+    const rate = l.rate != null ? `${fmt(l.rate, 3)} ${esc(l.rate_unit || "")} × ${l.input_qty === null ? "?" : fmt(l.input_qty, 2)} ${esc(l.input_unit || "")}` : "";
+    h += `<tr class="${l.in_totals ? "" : "excluded"}"><td>${lvCell}</td><td>${esc(l.group)}</td><td class="lab">${esc(l.item)}</td>
+      <td class="n">${l.qty === null ? '<i title="Could not be measured - not counted as 0">not measured</i>' : fmt(l.qty, l.unit === "nos" ? 0 : 2)}</td><td>${esc(l.unit)}</td>
+      <td class="small">${rate}${l.scenario ? ' <span class="pill">scenario</span>' : ""}</td><td>${stPill(l.status)}</td><td class="small">${esc(l.approval || "")}</td>
+      <td class="src">${esc(l.basis || "")}${l.reason ? `<div class="why">${esc(l.reason)}</div>` : ""}${l.note ? `<div class="why">${esc(l.note)}</div>` : ""}</td>
+      <td class="n">${l.floor ? `<a href="#" title="${esc(l.elements.slice(0, 40).join(", "))}" onclick="estOpen(${jsArg(l.floor)});return false;">${l.elements.length} el.</a>` : l.elements.length}</td></tr>`;
+  }
+  $("#est-table").innerHTML = rows.length ? h : `<tr><td>No lines${lv ? " on this level" : ""}.</td></tr>`;
+}
+
+let INSP = null;
+const INSP_CAT = { slab: "Slab region", opening: "Opening / void", slab_edge: "Slab perimeter", penetration_edge: "Penetration perimeter",
+  column: "Column", steel_column: "Steel column", column_below: "Column (level below)", beam: "Beam", fold: "Fold / step",
+  construction_joint: "Construction joint", stair: "Stair", profile_mark: "Profile mark", section_callout: "Section callout" };
+async function renderInspector() {
+  const pid = S.project.id;
+  $("#dl-insp-csv").href = `/api/projects/${pid}/inspector.csv`;
+  $("#dl-insp-json").href = `/api/projects/${pid}/inspector`;
+  $("#dl-insp-json").download = `${S.project.tender_ref || pid} inspector.json`;
+  if (!S.drawings.length) { $("#insp-loading").hidden = false; $("#insp-loading").textContent = "Upload drawings first (step 2)."; return; }
+  $("#insp-loading").hidden = false; $("#insp-loading").textContent = "Reading the inspector package…"; $("#insp-table").innerHTML = "";
+  const ticket = (S.inspTicket = (S.inspTicket || 0) + 1);
+  const d = await api(`/projects/${pid}/inspector`);
+  if (ticket !== S.inspTicket) return;
+  INSP = d; $("#insp-loading").hidden = true;
+  const sm = d.summary, bs = sm.by_status || {};
+  $("#insp-cards").innerHTML = `<span class="chip"><b>${sm.measured_sheets}/${sm.sheets}</b>sheets measured</span><span class="chip"><b>${sm.levels}</b>levels</span>
+    <span class="chip"><b>${sm.elements}</b>elements</span>` +
+    ["verified", "provisional", "held", "rejected"].map((k) => `<span class="chip st-${k}"><b>${bs[k] || 0}</b>${k}</span>`).join("") +
+    `<span class="chip"><b>${sm.exceptions}</b>exceptions</span>`;
+  const keep = (id, opts, all) => { const s = $(id), v = s.value; s.innerHTML = `<option value="">${all}</option>` + opts.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join(""); s.value = opts.some(([k]) => k === v) ? v : ""; };
+  keep("#insp-level", d.levels.map((l) => [l.floor, l.floor]), "All levels");
+  keep("#insp-cat", [...new Set(d.elements.map((e) => e.category))].map((c) => [c, INSP_CAT[c] || c]), "All elements");
+  keep("#insp-status", ["verified", "provisional", "held", "rejected"].map((x) => [x, x]), "Any status");
+  $("#insp-reg-sum").textContent = `Drawing register (${d.register.length} sheets)`;
+  $("#insp-reg").innerHTML = `<tr><th>Document</th><th class="n">Page</th><th>Drawing no.</th><th>Rev</th><th>Title</th><th>Level</th><th>Use</th><th>Scale</th><th>Scale check</th><th>Slab reader</th><th>Column reader</th></tr>` +
+    d.register.map((r) => `<tr><td class="small">${esc(r.document)}</td><td class="n">${r.page}</td><td>${esc(r.drawing_number || "")}</td><td>${esc(r.revision || "")}</td>
+      <td class="small">${esc(r.title || "")}</td><td>${esc(r.floor || "")}${r.part ? ` <span class="small">(${esc(r.part)})</span>` : ""}</td><td class="small">${esc(r.use)}</td>
+      <td>${esc(r.scale || "")}</td><td class="small">${esc(r.scale_check || "")}</td><td class="small">${esc(r.slab_reader || "")}</td><td class="small">${esc(r.column_reader || "")}</td></tr>`).join("");
+  drawInspector();
+}
+function inspQty(e) {
+  if (e.net_area_m2 != null) return [e.net_area_m2, "m²"];
+  if (e.gross_area_m2 != null) return [e.gross_area_m2, "m²"];
+  if (e.length_m != null) return [e.length_m, "m"];
+  if (e.count != null) return [e.count, "nos"];
+  return [null, ""];
+}
+function inspEstimate(e) {
+  const x = e.estimate || {};
+  if (x.in_totals === false || x.counted === false) return `<span class="pill">not in totals</span>${x.reason ? `<div class="why">${esc(x.reason)}</div>` : ""}`;
+  const bits = [x.workbook_row, x.thickness_mm != null && x.thickness_mm !== e.thickness_mm ? `estimated at ${x.thickness_mm} mm` : "", x.deducted ? "deducted" : ""].filter(Boolean);
+  return esc(bits.join(" · ")) + (x.reason ? `<div class="why">${esc(x.reason)}</div>` : "");
+}
+function drawInspector() {
+  if (!INSP) return;
+  const lv = $("#insp-level").value, cat = $("#insp-cat").value, st = $("#insp-status").value, q = $("#insp-q").value.trim().toLowerCase();
+  const rows = INSP.elements.filter((e) => (!lv || e.floor === lv) && (!cat || e.category === cat) && (!st || e.status === st) &&
+    (!q || [e.element_id, e.designation, e.description, e.status_reason].join(" ").toLowerCase().includes(q)));
+  const MAX = 400;
+  let h = `<tr><th>Element</th><th>Level</th><th class="n">Pg</th><th>What</th><th>Designation</th><th class="n">Qty</th><th></th><th class="n">Thk</th><th>Status</th><th>Approval</th><th>Estimate (profile)</th><th>How measured</th></tr>`;
+  for (const e of rows.slice(0, MAX)) {
+    const [qv, qu] = inspQty(e);
+    h += `<tr class="${e.status === "rejected" ? "excluded" : ""}"><td class="small"><a href="#" onclick="estOpen(${jsArg(e.floor)});return false;" title="Open this level's plan">${esc(e.element_id)}</a></td>
+      <td>${esc(e.floor || "")}</td><td class="n">${e.page}</td><td>${esc(INSP_CAT[e.category] || e.category)}</td><td>${esc(e.designation || "")}</td>
+      <td class="n">${qv === null ? (qu ? "" : "") : fmt(qv, qu === "nos" ? 0 : 2)}</td><td class="small">${qu}</td><td class="n">${e.thickness_mm ?? ""}</td>
+      <td>${stPill(e.status)}<div class="why">${esc(e.status_reason || "")}</div></td><td class="small">${esc(e.human_approval || "")}</td>
+      <td class="small">${inspEstimate(e)}</td><td class="src">${esc(e.basis || "")}${e.formula ? `<div class="why">${esc(e.formula)}</div>` : ""}</td></tr>`;
+  }
+  $("#insp-table").innerHTML = rows.length ? h + (rows.length > MAX ? `<tr><td colspan="12" class="hint">Showing ${MAX} of ${rows.length} - narrow the filters, or download the CSV for all.</td></tr>` : "")
+    : `<tr><td>No elements match.</td></tr>`;
+  const ex = INSP.exceptions.filter((x) => !lv || x.floor === lv);
+  $("#insp-exc-sum").textContent = `Exceptions (${ex.length}${lv ? " on this level" : ""}) - things the reading could not settle`;
+  $("#insp-exc").innerHTML = ex.length ? `<tr><th>Level</th><th class="n">Pg</th><th>Kind</th><th>Detail</th><th>What resolves it</th></tr>` +
+    ex.map((x) => `<tr><td>${esc(x.floor || "")}</td><td class="n">${x.page ?? ""}</td><td class="small">${esc((x.kind || "").replace(/_/g, " "))}</td><td>${esc(x.detail || "")}</td><td class="small">${esc(x.resolution || "")}</td></tr>`).join("")
+    : `<tr><td>None.</td></tr>`;
+}

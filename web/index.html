@@ -10,9 +10,9 @@
 <body>
   <aside class="side" id="side">
     <a href="#" class="logo" onclick="goHome();return false;" title="Concrete Engineering Solutions">
-      <img src="assets/ces-logo.png" alt="Concrete Engineering Solutions" />
+      <img id="app-logo" src="assets/ces-logo.png" alt="Concrete Engineering Solutions" />
     </a>
-    <div class="appname">Concrete take-off</div>
+    <div class="appname" id="app-name">Concrete take-off</div>
     <nav class="sidenav">
       <a href="#" id="nav-tenders" class="on" onclick="goHome();return false;"><span class="ic">&#9636;</span>Tenders</a>
       <a href="#" id="nav-glossary" onclick="openGlossary();return false;"><span class="ic">&#9776;</span>Glossary</a>
@@ -28,13 +28,13 @@
   <!-- ============================== HOME -->
   <main id="home" class="page">
     <section class="hero">
-      <h1>Drawings in, Quantities-PT workbook out</h1>
-      <p>Four steps: create the tender, upload its drawings, check each level, download the finished workbook.</p>
+      <h1 id="app-headline">Drawings in, Quantities-PT workbook out</h1>
+      <p>Four steps: create the tender, upload its drawings, check each level, then review the estimate and download it.</p>
       <ol class="how">
         <li><b>Tender</b><span>Name and tender number</span></li>
         <li><b>Upload</b><span>Marked-up PDFs, DWG/DXF or scans</span></li>
         <li><b>Check levels</b><span>Answer the few questions the tool raises</span></li>
-        <li><b>Workbook</b><span>See it calculated, download the .xlsx</span></li>
+        <li><b>Results</b><span>Estimate, drawing inspector and workbook to download</span></li>
       </ol>
     </section>
     <div class="two">
@@ -45,6 +45,8 @@
           <label>Tender number <input name="tender_ref" placeholder="e.g. Q251209" /></label>
           <label>Client <input name="client" placeholder="optional" /></label>
           <label>Consultant (engineer) <input name="consultant" placeholder="optional, e.g. TTW" /></label>
+          <label>Estimating profile <select name="profile" class="prof-select"></select>
+            <span class="hint prof-desc"></span></label>
           <button class="primary">Create tender &rarr;</button>
         </form>
       </section>
@@ -81,7 +83,7 @@
       <button data-step="1"><i>1</i><b>Tender</b><span>details</span></button>
       <button data-step="2"><i>2</i><b>Upload drawings</b><span id="s2-sub">add the PDFs</span></button>
       <button data-step="3"><i>3</i><b>Check levels</b><span id="s3-sub">approve each level</span></button>
-      <button data-step="4"><i>4</i><b>Workbook</b><span>view &amp; download</span></button>
+      <button data-step="4"><i>4</i><b id="s4-name">Workbook</b><span>view &amp; download</span></button>
     </nav>
 
     <!-- STEP 1 -->
@@ -94,6 +96,8 @@
           <label>Tender number <input name="tender_ref" /></label>
           <label>Client <input name="client" /></label>
           <label>Consultant (engineer) <input name="consultant" /></label>
+          <label>Estimating profile <select name="profile" class="prof-select"></select>
+            <span class="hint prof-desc"></span></label>
           <div class="row"><button class="primary">Save &amp; continue &rarr;</button></div>
         </form>
       </div>
@@ -219,6 +223,41 @@
 
     <!-- STEP 4 -->
     <section id="step-4" class="step" hidden>
+      <div class="seg res-tabs" id="res-tabs">
+        <button data-r="wb">Workbook</button><button data-r="est">Estimate</button><button data-r="insp">Drawing inspector</button>
+      </div>
+      <div id="res-est" class="card" hidden>
+        <div class="bar">
+          <div><h2>Estimate</h2><p class="hint" id="est-profile"></p></div>
+          <div class="row"><select id="est-level" onchange="drawEstimate()"></select>
+            <label class="small"><input type="checkbox" id="est-out" onchange="drawEstimate()" /> Show items not in totals</label>
+            <a id="dl-est" class="btn primary">Download estimate (.csv)</a></div>
+        </div>
+        <div id="est-cards" class="chips big"></div>
+        <div id="est-loading" class="loading">Building the estimate…</div>
+        <div class="scroll tall"><table id="est-table" class="table num wb"></table></div>
+        <details class="muted-box"><summary>Project totals</summary><table id="est-totals" class="table num"></table></details>
+        <p class="hint" id="est-notes"></p>
+      </div>
+      <div id="res-insp" class="card" hidden>
+        <div class="bar">
+          <div><h2>Drawing inspector</h2>
+            <p class="hint">What was read from the drawings, before any customer rules: each element with its quantity, how it was measured and its status. The estimate is built from these.</p></div>
+          <div class="row"><a id="dl-insp-csv" class="btn">Elements (.csv)</a><a id="dl-insp-json" class="btn primary">Handover package (.json)</a></div>
+        </div>
+        <div id="insp-cards" class="chips big"></div>
+        <div class="row small insp-filters">
+          <select id="insp-level" onchange="drawInspector()"></select>
+          <select id="insp-cat" onchange="drawInspector()"></select>
+          <select id="insp-status" onchange="drawInspector()"></select>
+          <input id="insp-q" placeholder="Search designation, id, reason…" oninput="drawInspector()" />
+        </div>
+        <div id="insp-loading" class="loading">Reading the inspector package…</div>
+        <div class="scroll tall"><table id="insp-table" class="table num"></table></div>
+        <details class="muted-box" id="insp-exc-box" open><summary id="insp-exc-sum">Exceptions</summary><table id="insp-exc" class="table"></table></details>
+        <details class="muted-box"><summary id="insp-reg-sum">Drawing register</summary><table id="insp-reg" class="table"></table></details>
+      </div>
+      <div id="res-wb">
       <div class="card">
         <div class="bar">
           <div><h2>Quantities-PT workbook</h2><p class="hint" id="wb-status"></p></div>
@@ -268,6 +307,7 @@
           <button onclick="importReported()">Import</button></div>
         <p class="hint" id="lr-repmeta"></p>
         <div class="scroll"><table id="lr-reported" class="tbl small"></table></div>
+      </div>
       </div>
     </section>
   </main>

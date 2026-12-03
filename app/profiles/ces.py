@@ -19,6 +19,35 @@ def _cfg() -> dict:
 class CESProfile(Profile):
     name = "ces"
     label = "CES Quantities-PT"
+    description = ("Concrete Engineering Solutions: PT slabs by workbook row, RC / hatched / by-others areas out of the "
+                   "totals, folds from 60 mm, reinforcement allowances at CES typical rates.")
+    output = "workbook"
+
+    def slab_label(self, thickness_mm, kind, workbook_row):
+        return workbook_row or super().slab_label(thickness_mm, kind, workbook_row)
+
+    def rates(self) -> list[dict]:
+        from app.glossary.loader import load_glossary
+        r = (load_glossary().get("estimating_rules") or {}).get("rules") or {}
+        def rate(k, default):
+            v = r.get(k) or {}
+            return v.get("typical_rate") or (v.get("rates") or {}).get("low") or default
+        sm = r.get("safety_mesh") or {}
+        return [
+            {"item": "AB", "basis": "slab_area", "rate": rate("ab", 0.5), "rate_unit": "kg/m2", "out_unit": "kg",
+             "note": "0.5 typical, towards 1.0 for heavy loading / dense anchors"},
+            {"item": "Misc", "basis": "slab_area", "rate": rate("misc", 0.5), "rate_unit": "kg/m2", "out_unit": "kg",
+             "note": "contingency 0.5-1.0"},
+            {"item": "Edge Reo", "basis": "edge_length", "rate": rate("edge_reo", 10), "rate_unit": "kg/m", "out_unit": "kg",
+             "note": "slab perimeter + penetrations; match lines not counted"},
+            {"item": "PS", "basis": "column_count", "rate": rate("ps", 20), "rate_unit": "kg/column", "out_unit": "kg",
+             "note": "typical rate until the design runs give the project rate"},
+            {"item": "SIR", "basis": "column_count", "rate": rate("sir", 20), "rate_unit": "kg/column", "out_unit": "kg",
+             "note": "typical rate until the design runs give the project rate"},
+            {"item": "Safety Mesh", "basis": "beam_mesh_area", "rate": 1, "rate_unit": "m2/m2", "out_unit": "m2",
+             "min_beam_width_mm": sm.get("min_beam_width_mm", 350), "strip_m": sm.get("typical_strip_m", 0.9),
+             "note": f"beams >= {sm.get('min_beam_width_mm', 350)} wide x {sm.get('typical_strip_m', 0.9)} m strip (CES to confirm strip widths)"},
+        ]
 
     @property
     def fold_min_mm(self) -> int:                    # CES: setdowns under 60 mm are not folds
